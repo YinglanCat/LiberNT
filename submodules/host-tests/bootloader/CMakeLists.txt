@@ -180,3 +180,5 @@ if(BOOTLOADER_ARM_CLANG AND BOOTLOADER_OBJDUMP)
     target_include_directories(bootloader_arm_par_access PRIVATE ${HOSTWDK_DIR}/include)
     add_test(NAME bootloader.arm_par_access COMMAND bootloader_arm_par_access ${BOOTLOADER_OBJDUMP} ${CMAKE_CURRENT_BINARY_DIR}/arm_par_probe.o)
 endif()
+
+host_c_test(NAME bootloader.loongarch_address_width SOURCE t_loongarch_address_width.c)
