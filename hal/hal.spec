@@ -216,3 +216,4 @@
 @ stub -arch=x86_64 HalRequestIpiSpecifyVector
 @ stub -arch=x86_64 HalStartDynamicProcessor
 @ stub -arch=x86_64 HalWheaUpdateCmciPolicy
+@ stdcall -arch=loongarch64 HalpLa64QuerySuspendedClockTicks(long)

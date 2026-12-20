@@ -328,6 +328,7 @@ VOID HalpLa64StartClock(VOID);
 VOID NTAPI HalpLa64ClockInterrupt(_In_ PKTRAP_FRAME TrapFrame);
 VOID NTAPI HalpLa64SuspendClockTick(VOID);
 ULONG NTAPI HalpLa64ResumeClockTick(VOID);
+ULONG NTAPI HalpLa64QuerySuspendedClockTicks(_In_ ULONG Number);
 ULONG64 HalpLa64ReadTime(VOID);
 BOOLEAN HalpLa64ReadTimerFrequency(_Out_ PULONG64 Frequency);
 

@@ -106,19 +106,18 @@ HalpLa64SuspendClockTick(VOID)
     HalpLa64ClearTimerInterrupt();
 }
 
+static
 ULONG
-NTAPI
-HalpLa64ResumeClockTick(VOID)
+HalpLa64ConsumeIdleTicks(
+    _Inout_ HALP_LA64_CLOCK *Clock,
+    _Out_ ULONG64 *Remaining)
 {
-    ULONG Number = KeGetCurrentProcessorNumber();
-    HALP_LA64_CLOCK *Clock = &HalpLa64Clocks[Number];
-    ULONG64 Elapsed, Periods, Delay, RunTime;
+    ULONG64 Elapsed = HalpLa64ReadTime() - Clock->PeriodStart;
+    ULONG64 Periods, RunTime;
     ULONG Increment = HalpLa64CurrentTimeIncrement;
 
-    if (!Clock->Suspended)
-        return 0;
-    Clock->Suspended = FALSE;
-    Elapsed = HalpLa64ReadTime() - Clock->PeriodStart;
+    if ((LONG64)Elapsed < 0)
+        Elapsed = 0;
     Periods = Elapsed / Clock->Period;
     Elapsed %= Clock->Period;
     RunTime = Clock->RunTimeElapsed + Periods * Clock->Increment;
@@ -133,11 +132,38 @@ HalpLa64ResumeClockTick(VOID)
         Clock->PeriodStart += Periods * Clock->Period;
     }
     Clock->RunTimeElapsed = (ULONG)(RunTime % HALP_LA64_MAXIMUM_INCREMENT);
-    Delay = (Clock->Period - Elapsed + 3) & ~(ULONG64)3;
+    *Remaining = Clock->Period - Elapsed;
+    return (ULONG)min(RunTime / HALP_LA64_MAXIMUM_INCREMENT, (ULONG64)MAXULONG);
+}
+
+ULONG
+NTAPI
+HalpLa64QuerySuspendedClockTicks(_In_ ULONG Number)
+{
+    ULONG64 Remaining;
+
+    if (Number >= MAXIMUM_PROCESSORS || !HalpLa64Clocks[Number].Suspended)
+        return 0;
+    return HalpLa64ConsumeIdleTicks(&HalpLa64Clocks[Number], &Remaining);
+}
+
+ULONG
+NTAPI
+HalpLa64ResumeClockTick(VOID)
+{
+    HALP_LA64_CLOCK *Clock = &HalpLa64Clocks[KeGetCurrentProcessorNumber()];
+    ULONG64 Delay;
+    ULONG Ticks;
+
+    if (!Clock->Suspended)
+        return 0;
+    Clock->Suspended = FALSE;
+    Ticks = HalpLa64ConsumeIdleTicks(Clock, &Delay);
+    Delay = (Delay + 3) & ~(ULONG64)3;
     Clock->OneShot = Delay != Clock->Period;
     HalpLa64ClearTimerInterrupt();
     HalpLa64ProgramTimer(Delay, Clock->OneShot);
-    return (ULONG)min(RunTime / HALP_LA64_MAXIMUM_INCREMENT, (ULONG64)MAXULONG);
+    return Ticks;
 }
 
 /* ProfileTime samples the interrupted PC on the ordinary clock tick. The
