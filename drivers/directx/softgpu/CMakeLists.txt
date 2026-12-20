@@ -14,6 +14,7 @@ spec2def(BasicDisplay.sys ${SOFTGPU_ENGINE_SPEC} ADD_IMPORTLIB)
 
 add_library(softgpu MODULE
     platform_root.c
+    ../lsdc/timing.c
     softgpu.rc
     ${CMAKE_CURRENT_BINARY_DIR}/BasicDisplay.def)
 

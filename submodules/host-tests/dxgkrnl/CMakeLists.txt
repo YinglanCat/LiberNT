@@ -41,3 +41,4 @@ host_c_test(NAME dxgkrnl.dependent_engine_reset SOURCE t_dependent_engine_reset.
 host_c_test(NAME dxgkrnl.reset_suffix_terminal SOURCE t_reset_suffix_terminal.c COMPONENT dxgkrnl)
 host_c_test(NAME dxgkrnl.softgpu_acpi_panel SOURCE t_softgpu_acpi_panel.c COMPONENT softgpu)
 host_c_test(NAME dxgkrnl.tegradc SOURCE t_tegradc.c COMPONENT softgpu)
+host_c_test(NAME dxgkrnl.ls7a_scanline SOURCE t_ls7a_scanline.c COMPONENT softgpu)
