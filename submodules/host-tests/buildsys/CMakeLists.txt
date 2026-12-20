@@ -78,3 +78,9 @@ if(BUILDSYS_ARM_CLANG AND BUILDSYS_LD AND BUILDSYS_ARM_QEMU)
                 -DQEMU=${BUILDSYS_ARM_QEMU} -DIMAGE=${STACK_PROBE_DIR}/image.elf -P ${CMAKE_CURRENT_SOURCE_DIR}/arm_stack_probe.cmake)
     set_tests_properties(buildsys.arm_stack_probe PROPERTIES TIMEOUT 60)
 endif()
+
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME buildsys.elf2pe COMMAND ${Python3_EXECUTABLE}
+        ${REACTOS_HOST_SOURCE_ROOT}/sdk/tools/elf2pe/elf2pe_selftest.py)
+endif()
