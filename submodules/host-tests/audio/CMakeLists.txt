@@ -20,3 +20,11 @@ host_c_test(NAME audio.wavert_cyclic_refill SOURCE t_wavert_cyclic_refill.c COMP
 host_c_test(NAME audio.ks_bus_children SOURCE t_ks_bus_children.c COMPONENT ks)
 host_c_test(NAME audio.hdaudio_stream_states SOURCE t_hdaudio_stream_states.cpp COMPONENT hdaudio)
 host_c_test(NAME audio.hdaudio_levels SOURCE t_hdaudio_levels.cpp COMPONENT hdaudio LIBS pthread)
+
+set(HdaBus ${REACTOS_HOST_SOURCE_ROOT}/drivers/wdm/audio/hdaudbus)
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/ls7a_stream.h SOURCE ${HdaBus}/hdac_stream.cpp
+    FUNCTIONS hdac_stream_clear hdac_stream_reset)
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/ls7a_wait.h SOURCE ${HdaBus}/hdaudio.cpp FUNCTIONS HDA_WaitForTransfer)
+add_executable(ls7a_hda t_ls7a_hda.cpp ${CMAKE_CURRENT_BINARY_DIR}/ls7a_stream.h ${CMAKE_CURRENT_BINARY_DIR}/ls7a_wait.h)
+target_include_directories(ls7a_hda PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${HdaBus})
+add_test(NAME audio.ls7a_hda COMMAND ls7a_hda)
