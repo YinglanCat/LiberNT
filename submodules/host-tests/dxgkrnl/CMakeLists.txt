@@ -42,3 +42,16 @@ host_c_test(NAME dxgkrnl.reset_suffix_terminal SOURCE t_reset_suffix_terminal.c 
 host_c_test(NAME dxgkrnl.softgpu_acpi_panel SOURCE t_softgpu_acpi_panel.c COMPONENT softgpu)
 host_c_test(NAME dxgkrnl.tegradc SOURCE t_tegradc.c COMPONENT softgpu)
 host_c_test(NAME dxgkrnl.ls7a_scanline SOURCE t_ls7a_scanline.c COMPONENT softgpu)
+
+set(lg110_kmd ${REACTOS_HOST_SOURCE_ROOT}/drivers/directx/lg110)
+set(lg110_umd ${REACTOS_HOST_SOURCE_ROOT}/dll/directx/lg110)
+set(lg110_sha ${REACTOS_HOST_SOURCE_ROOT}/sdk/lib/drivers/rsna_supplicant)
+host_c_test(NAME lg110.core SOURCE ${lg110_kmd}/tests/test.c INCLUDES ${lg110_sha}
+    SOURCES ${lg110_kmd}/resources.c ${lg110_kmd}/cp.c ${lg110_kmd}/xdma.c ${lg110_sha}/rsna_sha256.c)
+host_c_test(NAME lg110.vm SOURCE ${lg110_kmd}/tests/vm.c SOURCES ${lg110_kmd}/vm.c)
+host_c_test(NAME lg110.packets SOURCE ${lg110_umd}/tests/packets.c SOURCES ${lg110_umd}/lg110_packets.c)
+host_c_test(NAME lg110.validate SOURCE ${lg110_umd}/tests/validate.c
+    SOURCES ${lg110_umd}/lg110_packets.c ${lg110_kmd}/validate.c)
+host_c_test(NAME lg110.boot SOURCE ${lg110_kmd}/tests/boot.c INCLUDES ${lg110_sha}
+    SOURCES ${lg110_kmd}/boot.c ${lg110_kmd}/cp.c ${lg110_sha}/rsna_sha256.c)
+set_tests_properties(lg110.boot PROPERTIES SKIP_RETURN_CODE 77)
