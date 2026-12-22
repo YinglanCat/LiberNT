@@ -85,6 +85,17 @@ if(NOT CMAKE_HOST_WIN32)
     add_test(NAME bootloader.boot_menu_logo_key COMMAND bootloader_boot_menu_logo_key)
     set_tests_properties(bootloader.boot_menu_logo_key PROPERTIES TIMEOUT 30)
 
+    host_extract(${CMAKE_CURRENT_BINARY_DIR}/fat_usb_reads.h SOURCE ${BOOTLOADER_TEST_ROOT}/bootloader/lib/exfat.c
+        BLOCKS "#define EXFAT_CACHE_BLOCK_SIZE" "static PEXFAT_VOLUME ExFatVolume"
+        FUNCTIONS ExFatUnmount ExFatMount disk_read)
+    add_executable(bootloader_fat_usb_reads t_fat_usb_reads.c ${CMAKE_CURRENT_BINARY_DIR}/fat_usb_reads.h)
+    target_compile_features(bootloader_fat_usb_reads PRIVATE c_std_11)
+    target_compile_options(bootloader_fat_usb_reads PRIVATE -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(bootloader_fat_usb_reads PRIVATE -fsanitize=address,undefined)
+    target_include_directories(bootloader_fat_usb_reads PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+    add_test(NAME bootloader.fat_usb_reads COMMAND bootloader_fat_usb_reads)
+    set_tests_properties(bootloader.fat_usb_reads PROPERTIES TIMEOUT 30)
+
     host_extract(${CMAKE_CURRENT_BINARY_DIR}/boot_flags_promote.h SOURCE ${BOOTLOADER_TEST_ROOT}/ntos/config/cmboot.c
         FUNCTIONS CmpIsDriverServiceType CmpFindDrivers)
     add_executable(bootloader_boot_flags_promote t_boot_flags_promote.c ${CMAKE_CURRENT_BINARY_DIR}/boot_flags_promote.h)
@@ -198,3 +209,13 @@ if(BOOTLOADER_ARM_CLANG AND BOOTLOADER_OBJDUMP)
     target_include_directories(bootloader_arm_par_access PRIVATE ${HOSTWDK_DIR}/include)
     add_test(NAME bootloader.arm_par_access COMMAND bootloader_arm_par_access ${BOOTLOADER_OBJDUMP} ${CMAKE_CURRENT_BINARY_DIR}/arm_par_probe.o)
 endif()
+
+host_c_test(NAME bootloader.loongarch_address_width SOURCE t_loongarch_address_width.c)
+
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/la64_runtime_limits.h SOURCE ${REACTOS_HOST_SOURCE_ROOT}/sdk/include/libernt/arc/arc.h
+    BLOCKS "#define LOONGARCH64_LOADER_PAGE_SHIFT" "#define LOONGARCH64_LOADER_DIRECT_MAP_BASE")
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/la64_runtime.h SOURCE ${REACTOS_HOST_SOURCE_ROOT}/bootloader/arch/loongarch64/winldr.c
+    FUNCTIONS La64PhysicalRangeSupported La64RecordHighestPhysicalAddress LoongArch64MapFirmwareRuntime)
+host_c_test(NAME bootloader.loongarch_runtime SOURCE t_loongarch_runtime.c
+    SOURCES ${CMAKE_CURRENT_BINARY_DIR}/la64_runtime_limits.h ${CMAKE_CURRENT_BINARY_DIR}/la64_runtime.h
+    INCLUDES ${CMAKE_CURRENT_BINARY_DIR})

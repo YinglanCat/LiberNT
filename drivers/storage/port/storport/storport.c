@@ -2576,7 +2576,10 @@ StorPortExtendedFunction(
                 break;
             }
 
-            *OldIrql = KeAcquireInterruptSpinLock(DeviceExtension->MessageInfo->MessageInfo[MessageId].InterruptObject);
+            if (DeviceExtension->DumpMode)
+                *OldIrql = KeGetCurrentIrql();
+            else
+                *OldIrql = KeAcquireInterruptSpinLock(DeviceExtension->MessageInfo->MessageInfo[MessageId].InterruptObject);
             Status = STOR_STATUS_SUCCESS;
             break;
         }
@@ -2601,7 +2604,8 @@ StorPortExtendedFunction(
                 break;
             }
 
-            KeReleaseInterruptSpinLock(DeviceExtension->MessageInfo->MessageInfo[MessageId].InterruptObject, (KIRQL)OldIrql);
+            if (!DeviceExtension->DumpMode)
+                KeReleaseInterruptSpinLock(DeviceExtension->MessageInfo->MessageInfo[MessageId].InterruptObject, (KIRQL)OldIrql);
             Status = STOR_STATUS_SUCCESS;
             break;
         }
@@ -3140,7 +3144,7 @@ StorPortGetPhysicalAddress(
             if (Offset < Sgl->List[Index].Length)
             {
                 PhysicalAddress.QuadPart = Sgl->List[Index].PhysicalAddress.QuadPart + Offset;
-                *Length = Sgl->List[Index].Length - Offset;
+                *Length = Sgl->List[Index].Length - (ULONG)Offset;
                 return PhysicalAddress;
             }
             Offset -= Sgl->List[Index].Length;

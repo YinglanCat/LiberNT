@@ -46,6 +46,10 @@
 
 #include "pseh2_64.h"
 
+#elif defined(_USE_LA64_USER_PSEH)
+
+#include "pseh2_loongarch64.h"
+
 #elif defined(_USE_DUMMY_PSEH) || defined (__arm__) || defined(_M_AMD64)
 
 #ifdef __cplusplus
@@ -53,7 +57,9 @@ extern"C"
 {
 #endif
 extern int _SEH2_Volatile0;
-extern int _SEH2_VolatileExceptionCode;
+/* An exception code is a 32-bit value; the native SEH path maps this to the
+   DWORD-returning GetExceptionCode(). */
+extern unsigned int _SEH2_VolatileExceptionCode;
 #ifdef __cplusplus
 } // extern "C"
 #endif
