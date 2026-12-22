@@ -59,6 +59,18 @@ TestResources(LG110_RESOURCES *Layout)
     CHECK(Layout->Vram.Base.QuadPart == VRAM && Layout->Vram.Length == Sizes[1]);
     CHECK(Layout->Bar0.Base.QuadPart == Bases[0] && Layout->Bar4.Base.QuadPart == Bases[2]);
     Desc = Cpu.Storage.Descriptors;
+    CHECK(Layout->UnsupportedInterrupt && !Layout->Vector);
+    Desc[1].u.Interrupt.Level = DISPATCH_LEVEL + 1;
+    Desc[1].u.Interrupt.Vector = 51;
+    Desc[1].u.Interrupt.Affinity = 3;
+    Desc[1].ShareDisposition = CmResourceShareShared;
+    CHECK(Lg110ParseResources(&Config, &Raw.List, &Cpu.List, Layout) == STATUS_SUCCESS);
+    CHECK(!Layout->UnsupportedInterrupt && Layout->Vector == 51 && Layout->Affinity == 3 &&
+          Layout->Shared && Layout->Irql == DISPATCH_LEVEL + 1);
+    Desc[1].Flags = CM_RESOURCE_INTERRUPT_MESSAGE;
+    CHECK(Lg110ParseResources(&Config, &Raw.List, &Cpu.List, &Other) == STATUS_SUCCESS);
+    CHECK(Other.UnsupportedInterrupt && !Other.Vector);
+    Desc[1].Flags = 0;
     Desc[0].u.Memory.Start.QuadPart += 1LL << 32;
     CHECK(Lg110ParseResources(&Config, &Raw.List, &Cpu.List, &Other) == STATUS_SUCCESS);
     CHECK(Other.Vram.Base.QuadPart == VRAM + (1LL << 32));

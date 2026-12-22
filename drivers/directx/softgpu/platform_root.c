@@ -6,6 +6,7 @@
 
 #include "softgpu.h"
 #include "firmware_timing.h"
+#include "../lsdc/planes.h"
 #include "softgpu_2d_core.h"
 #include <loader_framebuffer.h>
 #include <ndk/inbvtypes.h>
@@ -1194,8 +1195,14 @@ NTSTATUS
 SoftGpuPlatformStartScanout(
     _Inout_ PSOFTGPU_DEVICE Device)
 {
-    UNREFERENCED_PARAMETER(Device);
-    return STATUS_NOT_SUPPORTED;
+    NTSTATUS Status = LsdcStartPlanes(Device);
+    Device->PlatformCenteredSources = Device->PlatformServicesContext != NULL &&
+                                      Device->Scanout != NULL && !Device->ScanoutShadowed &&
+                                      !Device->PlatformDirectScanout && !Device->ModeCount &&
+                                      (Device->Format == D3DDDIFMT_X8R8G8B8 || Device->Format == D3DDDIFMT_A8R8G8B8);
+    if (NT_SUCCESS(Status) || Status == STATUS_NOT_SUPPORTED)
+        LsdcConnectVBlank(Device);
+    return Status;
 }
 
 NTSTATUS
@@ -1208,6 +1215,12 @@ SoftGpuPlatformStopScanout(
         return STATUS_SUCCESS;
     if (Device->PlatformServicesContext != NULL)
     {
+        NTSTATUS Status = LsdcDisconnectVBlank(Device);
+        if (!NT_SUCCESS(Status))
+            return Status;
+        Status = LsdcStopPlanes(Device);
+        if (!NT_SUCCESS(Status))
+            return Status;
         SoftGpuCloseFirmwareTiming(Device->PlatformServicesContext);
         Device->PlatformServicesContext = NULL;
     }
@@ -1252,8 +1265,7 @@ NTSTATUS
 SoftGpuPlatformUpdatePointer(
     _Inout_ PSOFTGPU_DEVICE Device)
 {
-    UNREFERENCED_PARAMETER(Device);
-    return STATUS_NOT_SUPPORTED;
+    return LsdcMovePointer(Device);
 }
 
 VOID

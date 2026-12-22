@@ -18,7 +18,8 @@ typedef struct _BOOT_EVENT
 
 static UCHAR Image[41601];
 static ULONG Staging[10400];
-static BOOT_EVENT Script[10400 + 2 * 100000 + 11];
+static BOOT_EVENT Script[10400 + 2 * 100000 + 18];
+static const ULONG QueuePointers[] = {0x24, 0x28, 0x38, 0x3c, 0x4c, 0x50};
 static ULONG Length, Position;
 static NTSTATUS LastStatus;
 static BOOLEAN ChangeInput;
@@ -151,23 +152,96 @@ TestPreconditions(VOID)
 }
 
 static VOID
-TestTranscript(VOID)
+ExpectStop(ULONG Readback)
 {
-    ULONG Index, PollStart, FullLength;
-    const ULONG FailureAt[] = {1, 2, 3, 4, 4999, 10403, 10404, 10405, 10406, 10407,
-                               10408, 10409, 10410, 10411, 10412, 10413};
-
-    Expect('R', 0x80, MAXULONG);
-    CheckBoot(STATUS_DEVICE_DATA_ERROR, 41600, 10400);
     Length = 0;
     Expect('R', 0x80, 0x8021);
     Expect('W', 0x80, 0x8020);
     Expect('D', 0, 100000);
+    Expect('R', 0x80, Readback);
+}
+
+static VOID
+CheckStop(const LG110_CP_IO *Access, NTSTATUS Expected)
+{
+    Position = 0;
+    HOST_CHECK(Lg110StopCp(Access) == Expected);
+    HOST_CHECK(Position == Length);
+}
+
+static VOID
+TestStop(VOID)
+{
+    LG110_CP_IO Access = Io;
+
+    Access.FirmwareDisplayReleased = FALSE;
+    Access.BothCrtcsDisabled = FALSE;
+    CheckStop(NULL, STATUS_INVALID_PARAMETER);
+    HostIrql = APC_LEVEL;
+    CheckStop(&Access, STATUS_INVALID_DEVICE_STATE);
+    HostIrql = PASSIVE_LEVEL;
+    Access.PowerState = PowerDeviceD3;
+    CheckStop(&Access, STATUS_INVALID_DEVICE_STATE);
+    Access.PowerState = PowerDeviceD0;
+    Access.ExclusiveColdStart = FALSE;
+    CheckStop(&Access, STATUS_INVALID_DEVICE_STATE);
+    Access.ExclusiveColdStart = TRUE;
+    Access.Mapping.Length = 0x80;
+    CheckStop(&Access, STATUS_DEVICE_CONFIGURATION_ERROR);
+    Access.Mapping = Io.Mapping;
+    ++Access.Mapping.Base.QuadPart;
+    CheckStop(&Access, STATUS_DEVICE_CONFIGURATION_ERROR);
+    Access.Mapping = Io.Mapping;
+    ExpectStop(0x4002);
+    CheckStop(&Access, STATUS_SUCCESS);
+    Script[0].Value = 0x8020;
+    CheckStop(&Access, STATUS_SUCCESS);
+    ExpectStop(0x8021);
+    CheckStop(&Access, STATUS_DEVICE_DATA_ERROR);
+    ExpectStop(MAXULONG);
+    CheckStop(&Access, STATUS_DEVICE_DATA_ERROR);
+    LastStatus = STATUS_DEVICE_REMOVED;
+    for (; Length; --Length)
+        CheckStop(&Access, STATUS_DEVICE_REMOVED);
+    LastStatus = STATUS_SUCCESS;
+}
+
+static VOID
+TestColdQueues(VOID)
+{
+    ULONG Index;
+
+    ExpectStop(0x8021);
+    CheckBoot(STATUS_DEVICE_DATA_ERROR, 41600, 10400);
+    ExpectStop(0x8020);
+    for (Index = 0; Index < RTL_NUMBER_OF(QueuePointers); ++Index)
+    {
+        Expect('R', QueuePointers[Index], 1);
+        CheckBoot(STATUS_DEVICE_BUSY, 41600, 10400);
+        Script[Length - 1].Value = MAXULONG;
+        CheckBoot(STATUS_DEVICE_DATA_ERROR, 41600, 10400);
+        Script[Length - 1].Value = 0;
+    }
+    Length = 0;
+}
+
+static VOID
+TestTranscript(VOID)
+{
+    ULONG Index, FirstWord, LastWord, PollStart, FullLength;
+
+    Expect('R', 0x80, MAXULONG);
+    CheckBoot(STATUS_DEVICE_DATA_ERROR, 41600, 10400);
+    ExpectStop(0x8020);
+    for (Index = 0; Index < RTL_NUMBER_OF(QueuePointers); ++Index)
+        Expect('R', QueuePointers[Index], 0);
+    FirstWord = Length + 1;
     for (Index = 0; Index < 41600; Index += 4)
     {
         const UCHAR *P = Image + Index;
         Expect('W', 0xf0, P[0] | (P[1] << 8) | (P[2] << 16) | ((ULONG)P[3] << 24));
     }
+    LastWord = Length;
     Expect('R', 0xf4, 10400);
     CheckBoot(STATUS_DEVICE_DATA_ERROR, 41600, 10400);
     Script[Length - 1].Value = 41600;
@@ -195,12 +269,12 @@ TestTranscript(VOID)
     CheckBoot(STATUS_NOT_SUPPORTED, 41600, 10400);
     FullLength = Length;
     LastStatus = STATUS_DEVICE_REMOVED;
-    for (Index = 0; Index < RTL_NUMBER_OF(FailureAt); ++Index)
-    {
-        Length = FailureAt[Index];
-        HOST_CHECK(Length <= FullLength);
+    for (Length = 1; Length <= FirstWord; ++Length)
         CheckBoot(STATUS_DEVICE_REMOVED, 41600, 10400);
-    }
+    Length = (FirstWord + LastWord) / 2;
+    CheckBoot(STATUS_DEVICE_REMOVED, 41600, 10400);
+    for (Length = LastWord; Length <= FullLength; ++Length)
+        CheckBoot(STATUS_DEVICE_REMOVED, 41600, 10400);
     Length = 3;
     LastStatus = STATUS_TIMEOUT;
     CheckBoot(STATUS_IO_TIMEOUT, 41600, 10400);
@@ -243,6 +317,8 @@ main(int Argc, char **Argv)
     if (fclose(File) || Error || Bytes != 41600)
         return 1;
     TestPreconditions();
+    TestStop();
+    TestColdQueues();
     TestTranscript();
     return HOST_CHECK_DONE();
 }

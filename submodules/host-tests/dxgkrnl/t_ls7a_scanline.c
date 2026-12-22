@@ -12,7 +12,7 @@ static ULONG Registers[0x1c00 / sizeof(ULONG)];
 static SOFTGPU_DEVICE Device;
 static BOOLEAN InterruptOnRead;
 static ULONG TimingReads, NonInterruptReads;
-static ULONG Writes, LastValue, WriteOffsets[16], Trigger, Change, Toggle, Drop;
+static ULONG Writes, LastValue, WriteOffsets[16], Trigger, Change, Toggle, Drop, TriggerWrite;
 
 BOOLEAN LsdcAcknowledgeVBlank(PSOFTGPU_DEVICE Device);
 
@@ -48,6 +48,11 @@ WriteDc(PULONG Address, ULONG Value)
     LastValue = Value;
     if (Offset == Drop)
         return;
+    if (Offset == TriggerWrite)
+    {
+        Registers[Change / 4] ^= Toggle;
+        TriggerWrite = 0;
+    }
     if (Offset == 0x1570)
         *Address = (Value & 0xffff0000u) | (*Address & ~Value & 0xffff);
     else
@@ -60,6 +65,7 @@ WriteDc(PULONG Address, ULONG Value)
 #define WRITE_REGISTER_ULONG WriteDc
 #include "drivers/directx/lsdc/timing.c"
 #include "drivers/directx/lsdc/scanout.c"
+#include "drivers/directx/lsdc/planes.c"
 #include "drivers/directx/softgpu/platform_root.c"
 
 static ULONG Config[3], ConfigSize, Maps, Unmaps;
@@ -131,7 +137,11 @@ CheckMapping(VOID)
     Memory[1] = Memory[0];
     HOST_CHECK(SoftGpuOpenFirmwareTiming(&Interface) == NULL);
     HOST_CHECK(Maps == 0);
+    RtlZeroMemory(&Memory[1], sizeof(Memory[1]));
     Memory[1].Type = CmResourceTypeInterrupt;
+    Memory[1].u.Interrupt.Level = 5;
+    Memory[1].u.Interrupt.Vector = 81;
+    Memory[1].u.Interrupt.Affinity = 1;
     Device.PlatformServicesContext = SoftGpuOpenFirmwareTiming(&Interface);
     HOST_CHECK(LsdcGetDcBase(Device.PlatformServicesContext) == Registers && Maps == 1);
 }
@@ -241,6 +251,7 @@ CheckQa612(VOID)
 {
     ULONG Pipe = 2;
     ULONGLONG Address = 17;
+    LSDC_POST Post = {0};
     LSDC_BUFFER Front = {0x1000000000000ull, 8294400};
     LSDC_BUFFER Back = {0x1000000800000ull, 8294400};
 
@@ -254,6 +265,8 @@ CheckQa612(VOID)
     Registers[0x1480 / 4] = 0x04650438;
     Registers[0x14a0 / 4] = 0x4441043c;
     Registers[0x1a00 / 4]++;
+    Device.ScanoutSize = 8294400;
+    HOST_CHECK(!LsdcCapturePost(&Device, 0, Front.DcAddress, &Post));
     HOST_CHECK(LsdcGetActivePipe(&Device, &Pipe) == STATUS_NOT_SUPPORTED && Pipe == 2);
 
     /* Model the second output with the reported Xorg dimensions and a synthetic linear surface. */
@@ -276,7 +289,18 @@ CheckQa612(VOID)
     Device.Height = 1080;
     Device.ScanoutPitch = 7680;
     Registers[0x1250 / 4] = 0;
+    /* Replay the captured DVO0 registers with only output enable synthesized. */
     Registers[0x1240 / 4] |= 0x100;
+    HOST_CHECK(LsdcCapturePost(&Device, 0, Front.DcAddress, &Post));
+    HOST_CHECK(Post.Front == Front.DcAddress && Post.Origin == 0xe && Post.Deviation == 0x80000000);
+    HOST_CHECK(Post.Mode.Pitch == 1920 * 4 && Post.Mode.Pitch * 1080 == Device.ScanoutSize);
+    HOST_CHECK(LsdcPostMatches((PUCHAR)Registers, &Post, FALSE));
+    Registers[0x1240 / 4] = 0x100004;
+    HOST_CHECK(LsdcPostMatches((PUCHAR)Registers, &Post, TRUE));
+    Registers[0x1300 / 4] = 0;
+    HOST_CHECK(!LsdcPostMatches((PUCHAR)Registers, &Post, TRUE));
+    Registers[0x1300 / 4] = 0xe;
+    Registers[0x1240 / 4] = 0x100104;
     CheckCursorOnly(0, Front.DcAddress, STATUS_NOT_SUPPORTED);
     Registers[0x1b80 / 4] = 0;
     CheckCursorOnly(0, Front.DcAddress, STATUS_NOT_SUPPORTED);
@@ -302,6 +326,47 @@ CheckQa612(VOID)
     HOST_CHECK(LsdcQueueFlip(&Device, 1) == STATUS_NOT_SUPPORTED);
     Registers[0x1300 / 4] = 0;
     HOST_CHECK(LsdcReleaseScanout(&Device) == STATUS_SUCCESS && Writes == 0);
+    Device.ScanoutSize = 0;
+}
+
+static VOID
+CheckOriginChange(ULONG Pipe)
+{
+    PLSDC_MAPPING Dc = Device.PlatformServicesContext;
+    PULONG Base = Registers + Pipe * 4;
+    LSDC_BUFFER A = {0x1000000000000ull, 8294400};
+    LSDC_BUFFER B = {0x1000000800000ull, 8294400};
+    ULONG BackHigh = (Pipe ? 0x15a0 : 0x15c0) + Pipe * 16;
+    ULONG Front = 2;
+
+    RtlZeroMemory(Registers, sizeof(Registers));
+    Writes = 0;
+    SetMode(Pipe);
+    Base[0x1240 / 4] |= Pipe << 11;
+    Base[0x15a0 / 4] = Base[0x15c0 / 4] = 0x10000;
+    Base[(Pipe ? 0x1260 : 0x1580) / 4] = 0x800000;
+    HOST_CHECK(LsdcAcquireScanout(&Device, &A, &B) == STATUS_SUCCESS);
+
+    Change = 0x1300 + Pipe * 16;
+    Toggle = 0xe;
+    Trigger = BackHigh;
+    HOST_CHECK(LsdcQueueFlip(&Device, 1) == STATUS_DEVICE_NOT_READY);
+    HOST_CHECK(!Trigger && Base[0x1300 / 4] == 0xe && !Writes && !Dc->Scanout.Pending);
+    Base[0x1300 / 4] = 0;
+    HOST_CHECK(LsdcQueueFlip(&Device, 1) == STATUS_SUCCESS && Writes == 1);
+    Base[0x1240 / 4] ^= 0x880;
+    Trigger = BackHigh;
+    HOST_CHECK(LsdcPollFlip(&Device, &Front) == STATUS_DEVICE_NOT_READY);
+    HOST_CHECK(!Trigger && Front == 2 && Dc->Scanout.Pending && Dc->Scanout.FrontIndex == 0);
+    Base[0x1300 / 4] = 0;
+    HOST_CHECK(LsdcPollFlip(&Device, &Front) == STATUS_SUCCESS && Front == 1);
+    HOST_CHECK(LsdcQueueFlip(&Device, 0) == STATUS_SUCCESS && Writes == 2);
+    Base[0x1240 / 4] ^= 0x880;
+    HOST_CHECK(LsdcPollFlip(&Device, &Front) == STATUS_SUCCESS && Front == 0);
+    Trigger = BackHigh;
+    HOST_CHECK(LsdcReleaseScanout(&Device) == STATUS_DEVICE_NOT_READY && Dc->Scanout.Acquired);
+    Base[0x1300 / 4] = 0;
+    HOST_CHECK(LsdcReleaseScanout(&Device) == STATUS_SUCCESS && Writes == 2);
 }
 
 static VOID
@@ -356,6 +421,12 @@ CheckFlip(ULONG Pipe, ULONG Slot)
     HOST_CHECK(WriteOffsets[3] == WriteOffsets[2] && LastValue == ((Original ^ 0x800) | 0x80));
     Base[0x1240 / 4] = Original;
     HOST_CHECK(LsdcPollFlip(&Device, &Front) == STATUS_SUCCESS && Front == 0);
+    TriggerWrite = High + 16 * Pipe;
+    Change = 0x1300 + 16 * Pipe;
+    Toggle = 0xe;
+    HOST_CHECK(LsdcReleaseScanout(&Device) == STATUS_DEVICE_NOT_READY && Writes == 6);
+    HOST_CHECK(!TriggerWrite && Base[0x1300 / 4] == 0xe);
+    Base[0x1300 / 4] = 0;
     HOST_CHECK(LsdcReleaseScanout(&Device) == STATUS_SUCCESS && Writes == 6);
     HOST_CHECK(!Base[Low / 4] && !Base[High / 4] && Base[0x1240 / 4] == Original);
     HOST_CHECK(LsdcGetFrontAddress(&Device, Pipe, &Address) == STATUS_SUCCESS && Address == A.DcAddress);
@@ -367,7 +438,7 @@ CheckVBlank(ULONG Pipe)
     PLSDC_MAPPING Dc = Device.PlatformServicesContext;
     ULONG Bit = Pipe ? 1 : 4;
     ULONG Mask = Bit << 16;
-    ULONG Other = 0xfffffffFu & ~(Mask | Bit);
+    ULONG Other = 0x7fff7fffu & ~(Mask | Bit);
     PULONG Irq = &Registers[0x1570 / 4];
     ULONG Counter = 0x1a00 + Pipe * 16;
     LSDC_VBLANK VBlank = {0};
@@ -377,6 +448,8 @@ CheckVBlank(ULONG Pipe)
     RtlZeroMemory(Registers, sizeof(Registers));
     Writes = 0;
     SetMode(Pipe);
+    *Irq = MAXULONG;
+    HOST_CHECK(LsdcReadVBlank(&Device, &VBlank) == STATUS_DEVICE_DATA_ERROR);
     *Irq = Other | Mask | Bit;
     Registers[Counter / 4] = MAXULONG;
     HOST_CHECK(!LsdcAcknowledgeVBlank(&Device));
@@ -506,7 +579,15 @@ CheckFailures(VOID)
     Registers[0x1580 / 4] = 256;
     HOST_CHECK(LsdcAcquireScanout(&Device, &A, &B) == STATUS_DEVICE_BUSY);
     Registers[0x1580 / 4] = 0;
+    Trigger = Change = 0x1580;
+    Toggle = 0x100;
+    HOST_CHECK(LsdcAcquireScanout(&Device, &A, &B) == STATUS_DEVICE_NOT_READY);
+    HOST_CHECK(!Dc->Scanout.Acquired && Registers[0x1580 / 4] == 0x100);
+    Registers[0x1580 / 4] = 0;
     HOST_CHECK(LsdcAcquireScanout(&Device, &A, &B) == STATUS_SUCCESS);
+    Registers[0x1250 / 4] = LSDC_CONFIG_SWITCH;
+    HOST_CHECK(!NT_SUCCESS(LsdcQueueFlip(&Device, 1)) && !Dc->Scanout.Pending && !Writes);
+    Registers[0x1250 / 4] = 0;
     HOST_CHECK(LsdcTryEnter(Dc));
     HOST_CHECK(LsdcQueueFlip(&Device, 1) == STATUS_DEVICE_BUSY);
     LsdcLeave(Dc);
@@ -572,6 +653,8 @@ main(void)
     HOST_CHECK(RtlEqualMemory(Registers, Before, sizeof(Before)));
     CheckHandoff();
     CheckQa612();
+    CheckOriginChange(0);
+    CheckOriginChange(1);
     CheckFailures();
     CheckFlip(0, 0);
     CheckFlip(0, 1);

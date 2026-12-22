@@ -10,7 +10,7 @@
 #include "../lg110_packets.h"
 
 #define CHECK(Condition) do { if (!(Condition)) { \
-    fprintf(stderr, "line %d: %s\n", __LINE__, #Condition); exit(1); } } while (0)
+    printf("line %d: %s\n", __LINE__, #Condition); exit(1); } } while (0)
 
 static const LG110_GPU_SPAN Source = {0x12fffffff8ULL, 0x100000000ULL};
 static const LG110_GPU_SPAN Destination = {0x45fffffff8ULL, 0x100000000ULL};

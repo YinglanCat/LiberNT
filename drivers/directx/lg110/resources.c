@@ -86,6 +86,21 @@ Lg110ParseResources(const PCI_COMMON_HEADER *Config,
             BusDesc->Type == CmResourceTypePort ||
             (BusDesc->Type == CmResourceTypeDeviceSpecific && Index != Input->Count - 1))
             return STATUS_DEVICE_CONFIGURATION_ERROR;
+        if (CpuDesc->Type == CmResourceTypeInterrupt)
+        {
+            if (Cpu.Vector || (CpuDesc->Flags & (CM_RESOURCE_INTERRUPT_MESSAGE | CM_RESOURCE_INTERRUPT_LATCHED)) ||
+                !CpuDesc->u.Interrupt.Vector || !CpuDesc->u.Interrupt.Affinity ||
+                CpuDesc->u.Interrupt.Level <= DISPATCH_LEVEL || CpuDesc->u.Interrupt.Level > HIGH_LEVEL)
+            {
+                Cpu.UnsupportedInterrupt = TRUE;
+                continue;
+            }
+            Cpu.Vector = CpuDesc->u.Interrupt.Vector;
+            Cpu.Affinity = CpuDesc->u.Interrupt.Affinity;
+            Cpu.Irql = (KIRQL)CpuDesc->u.Interrupt.Level;
+            Cpu.Shared = CpuDesc->ShareDisposition == CmResourceShareShared;
+            continue;
+        }
         if (BusDesc->Type != CmResourceTypeMemory)
             continue;
         if (BusDesc->ShareDisposition == CmResourceShareShared ||

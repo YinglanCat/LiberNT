@@ -25,3 +25,47 @@ Lg110StageGartPtes(
     _In_reads_(PageCount) const ULONGLONG *DmaPages,
     _In_ ULONG PageCount,
     _In_ BOOLEAN Writable);
+
+#define LG110_VM_PAGE_BYTES 16384u
+
+typedef struct _LG110_VM_RUN
+{
+    ULONGLONG GpuVa;
+    ULONGLONG Dma;
+    ULONG Bytes;
+    BOOLEAN Writable;
+} LG110_VM_RUN;
+
+NTSTATUS
+Lg110StageProcessVm(
+    _Out_writes_bytes_(Bytes) PULONGLONG Staging,
+    _In_ ULONG Bytes,
+    _In_ ULONGLONG Root,
+    _In_reads_(Count) const LG110_VM_RUN *Runs,
+    _In_ ULONG Count);
+
+NTSTATUS
+Lg110StageProcessVmEx(
+    _In_ ULONG PageBytes,
+    _Out_writes_bytes_(Bytes) PULONGLONG Staging,
+    _In_ ULONG Bytes,
+    _In_ ULONGLONG Root,
+    _In_reads_(Count) const LG110_VM_RUN *Runs,
+    _In_ ULONG Count);
+
+NTSTATUS
+Lg110StageVramVm(
+    _Out_writes_bytes_(Bytes) PULONGLONG Staging,
+    _In_ ULONG Bytes,
+    _In_ ULONGLONG Root,
+    _In_reads_(Count) const LG110_VM_RUN *Runs,
+    _In_ ULONG Count);
+
+NTSTATUS
+Lg110StagePagingVm(
+    _Out_writes_bytes_to_(Bytes, *UsedBytes) PULONGLONG Staging,
+    _In_ ULONG Bytes,
+    _In_ ULONGLONG Root,
+    _In_reads_(Count) const LG110_VM_RUN *Runs,
+    _In_ ULONG Count,
+    _Out_ PULONG UsedBytes);

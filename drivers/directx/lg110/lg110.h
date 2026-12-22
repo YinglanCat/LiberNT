@@ -20,6 +20,11 @@ typedef struct _LG110_RESOURCES
     LG110_RANGE Bar0;
     LG110_RANGE Vram;
     LG110_RANGE Bar4;
+    ULONG Vector;
+    KAFFINITY Affinity;
+    KIRQL Irql;
+    BOOLEAN Shared;
+    BOOLEAN UnsupportedInterrupt;
 } LG110_RESOURCES;
 
 typedef struct _LG110_PLACEMENT
@@ -66,6 +71,13 @@ Lg110ValidPlacement(
 #define LG110_XDMA_IB_ALIGNMENT 256u
 #define LG110_XDMA_WORDS 16u
 
+typedef struct _LG110_XDMA_BUFFER
+{
+    volatile ULONG *Cpu;
+    ULONG GpuAddress;
+    ULONG Bytes;
+} LG110_XDMA_BUFFER;
+
 typedef struct _LG110_XDMA_QUEUE
 {
     ULONG GartBytes;
@@ -90,6 +102,16 @@ Lg110PlanCopy(
     _In_ const LG110_RESOURCES *Resources,
     _In_ const LG110_RANGE *Gop,
     _In_ const LG110_PLACEMENT *Source,
+    _In_ const LG110_PLACEMENT *Destination,
+    _In_ ULONG Bytes,
+    _In_ const LG110_XDMA_QUEUE *Queue,
+    _Out_ LG110_XDMA_PLAN *Plan);
+
+NTSTATUS
+Lg110PlanUpload(
+    _In_ const LG110_RESOURCES *Resources,
+    _In_ const LG110_RANGE *Gop,
+    _In_ const LG110_XDMA_BUFFER *Source,
     _In_ const LG110_PLACEMENT *Destination,
     _In_ ULONG Bytes,
     _In_ const LG110_XDMA_QUEUE *Queue,

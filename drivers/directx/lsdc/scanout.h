@@ -14,6 +14,9 @@ LsdcGetDcBase(_In_opt_ PVOID Mapping);
 
 /* Cursor routing uses the linear plane; scanline and flip callers require LsdcReadMode. */
 NTSTATUS
+LsdcReadCursorPlane(_In_ PSOFTGPU_DEVICE Device, _Out_ PULONG PipeIndex, _Out_opt_ PULONGLONG Address);
+
+NTSTATUS
 LsdcGetActivePipe(_In_ PSOFTGPU_DEVICE Device, _Out_ PULONG PipeIndex);
 
 NTSTATUS
@@ -62,16 +65,19 @@ LsdcReleaseScanout(_In_ PSOFTGPU_DEVICE Device);
 #define LSDC_PIPE_STEP          0x10
 #define LSDC_CONFIG             0x1240
 #define LSDC_CONFIG_SWITCH      (1u << 7)
+#define LSDC_CONFIG_ENABLED     (1u << 8)
 #define LSDC_CONFIG_FB1         (1u << 11)
 #define LSDC_FB0_LOW            0x1260
 #define LSDC_FB1_LOW            0x1580
 #define LSDC_FB0_HIGH           0x15a0
 #define LSDC_FB1_HIGH           0x15c0
+#define LSDC_BUS_MASK           ((1ull << 40) - 1)
 #define LSDC_VRAM_ROUTE         (1ull << 48)
 #define LSDC_ADDRESS_LIMIT      (1ull << 49)
 #define LSDC_VSYNC_COUNTER      0x1a00
 #define LSDC_SYNC_DEVIATION     0x1b80
-#define LSDC_REGISTER_BYTES     (LSDC_SYNC_DEVIATION + LSDC_PIPE_STEP + sizeof(ULONG))
+#define LSDC_HDMI_HPD           0x1ba0
+#define LSDC_REGISTER_BYTES     (LSDC_HDMI_HPD + sizeof(ULONG))
 
 typedef struct _LSDC_MODE
 {
@@ -82,6 +88,14 @@ typedef struct _LSDC_MODE
     ULONG Vertical;
     ULONG Sync;
 } LSDC_MODE, *PLSDC_MODE;
+
+typedef struct _LSDC_POST
+{
+    LSDC_MODE Mode;
+    ULONGLONG Front;
+    ULONG Origin;
+    ULONG Deviation;
+} LSDC_POST, *PLSDC_POST;
 
 typedef struct _LSDC_SCANOUT
 {
@@ -100,9 +114,29 @@ typedef struct _LSDC_MAPPING
 {
     PUCHAR Base;
     BOOLEAN HasInterrupt;
+    BOOLEAN Shared;
+    KIRQL Level;
+    ULONG Vector;
+    KAFFINITY Affinity;
+    UCHAR MirrorWrites;
+    LSDC_POST CursorMirror;
+    LSDC_POST InterruptPost;
+    ULONGLONG InterruptBack;
+    BOOLEAN Armed;
+    BOOLEAN Pairing;
+    BOOLEAN PairQueued;
+    BOOLEAN PairAgain;
+    UCHAR PairReports;
+    BOOLEAN PairRetried;
+    NTSTATUS EngineStatus;
+    ULONGLONG LastVsync;
     volatile LONG Busy;
     volatile LONG VBlankBit;
     LSDC_SCANOUT Scanout;
+    PVOID DesktopBack;
+    SIZE_T DesktopBytes;
+    RECT Damage;
+    BOOLEAN FlipFailed;
     PVOID CursorContext;
 } LSDC_MAPPING, *PLSDC_MAPPING;
 
@@ -145,3 +179,19 @@ LsdcLeave(_Inout_ PLSDC_MAPPING Dc)
 
 NTSTATUS
 LsdcReadMode(_In_ PSOFTGPU_DEVICE Device, _Out_ PLSDC_MODE Mode, _Out_opt_ PULONG Y);
+
+BOOLEAN
+LsdcCapturePost(_In_ PSOFTGPU_DEVICE Device, _In_ ULONG Index, _In_ ULONGLONG Front,
+                _Out_ PLSDC_POST Post);
+
+BOOLEAN
+LsdcPostMatches(_In_ PUCHAR Base, _In_ const LSDC_POST *Post, _In_ BOOLEAN Blanked);
+
+BOOLEAN
+LsdcSyncValid(_In_ const LSDC_MODE *Mode);
+
+BOOLEAN
+LsdcMirrorStable(_In_ PLSDC_MAPPING Dc, _In_ BOOLEAN Blanked);
+
+VOID
+LsdcSelectPostOutput(_In_ PSOFTGPU_DEVICE Device);

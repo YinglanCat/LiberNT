@@ -59,3 +59,120 @@ Lg110StageGartPtes(const LG110_GART_STAGING *Table, ULONGLONG GartByteOffset,
 
     return STATUS_SUCCESS;
 }
+
+static NTSTATUS
+StageVm(ULONG PageBytes, PULONGLONG Staging, ULONG Bytes, ULONGLONG Root,
+        const LG110_VM_RUN *Runs, ULONG Count, ULONG FirstLocal, PULONG UsedBytes)
+{
+    const ULONGLONG Limit = 1ULL << 40;
+    const ULONGLONG Reserved = 1ULL << 20;
+    const ULONGLONG Window = 1ULL << 48;
+    const ULONG Entries = PageBytes / sizeof(ULONGLONG);
+    const ULONG PageShift = PageBytes == 4096 ? 12 : 14;
+    const ULONG DirectoryShift = PageBytes == 4096 ? 21 : 25;
+    const ULONG RootShift = PageBytes == 4096 ? 30 : 36;
+    ULONG_PTR A = (ULONG_PTR)Staging, B = (ULONG_PTR)Runs;
+    ULONGLONG End = 0;
+    ULONG Index, Pages = PageBytes == 4096 ? 2 : 1, Next = Pages;
+    PULONGLONG Directory = NULL, Leaves = NULL;
+
+    if ((PageBytes != 4096 && PageBytes != LG110_VM_PAGE_BYTES) ||
+        !A || !B || ((A | B) & 7) || !Count || Count > MAXULONG / sizeof(*Runs) ||
+        !Bytes || ((Root | Bytes) & (PageBytes - 1)) ||
+        Root < Window || Root > Window + (1ULL << 32) - Bytes ||
+        A > MAXULONG_PTR - Bytes || B > MAXULONG_PTR - Count * sizeof(*Runs) ||
+        (A < B ? B - A < Bytes : A - B < Count * sizeof(*Runs)))
+        return STATUS_INVALID_PARAMETER;
+
+    for (Index = 0; Index < Count; ++Index)
+    {
+        const LG110_VM_RUN *Run = &Runs[Index];
+        ULONG Previous;
+        ULONGLONG Last;
+        if (Run->GpuVa < Reserved || Run->GpuVa < End || !Run->Bytes || !Run->Dma || Run->Writable > TRUE ||
+            ((Run->GpuVa | Run->Dma | Run->Bytes) & (PageBytes - 1)) ||
+            Run->GpuVa > Limit - Reserved - Run->Bytes)
+            return STATUS_INVALID_PARAMETER;
+        if (Index >= FirstLocal ?
+            (Run->Dma < Window || Run->Dma > Window + (1ULL << 32) - Run->Bytes ||
+             (Run->Dma < Root + Bytes && Root < Run->Dma + Run->Bytes)) :
+            (Run->Dma > Limit - Run->Bytes))
+            return STATUS_INVALID_PARAMETER;
+        for (Previous = 0; Previous < Index; ++Previous)
+        {
+            if (Run->Dma < Runs[Previous].Dma + Runs[Previous].Bytes &&
+                Runs[Previous].Dma < Run->Dma + Run->Bytes)
+                return STATUS_INVALID_PARAMETER;
+        }
+        Last = Run->GpuVa + Run->Bytes - 1;
+        Pages += (ULONG)((Last >> RootShift) - (Run->GpuVa >> RootShift));
+        Pages += (ULONG)((Last >> DirectoryShift) - (Run->GpuVa >> DirectoryShift));
+        Pages += !End || ((End - 1) >> RootShift) != (Run->GpuVa >> RootShift);
+        Pages += !End || ((End - 1) >> DirectoryShift) != (Run->GpuVa >> DirectoryShift);
+        End = Last + 1;
+    }
+    if (Pages > Bytes / PageBytes)
+        return STATUS_BUFFER_TOO_SMALL;
+
+    if (UsedBytes)
+    {
+        Bytes = Pages * PageBytes;
+        *UsedBytes = Bytes;
+    }
+    RtlZeroMemory(Staging, Bytes);
+    for (Index = 0; Index < Count; ++Index)
+    {
+        const LG110_VM_RUN *Run = &Runs[Index];
+        ULONGLONG Flags = LG110_PTE_PRESENT | (Run->Writable ? LG110_PTE_WRITABLE : 0);
+        ULONG Offset;
+        for (Offset = 0; Offset < Run->Bytes; Offset += PageBytes)
+        {
+            ULONGLONG Va = Run->GpuVa + Offset;
+            ULONG Top = (ULONG)(Va >> RootShift), Middle = (ULONG)(Va >> DirectoryShift) & (Entries - 1);
+            ULONG Leaf = (ULONG)(Va >> PageShift) & (Entries - 1);
+            if (!Staging[Top])
+            {
+                Directory = Staging + Next * Entries;
+                Staging[Top] = (Root + Next * PageBytes) | LG110_PTE_PRESENT;
+                ++Next;
+            }
+            if (!Directory[Middle])
+            {
+                Leaves = Staging + Next * Entries;
+                Directory[Middle] = (Root + Next * PageBytes) | LG110_PTE_PRESENT;
+                ++Next;
+            }
+            Leaves[Leaf] = (Run->Dma + Offset) | Flags;
+        }
+    }
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
+Lg110StageVramVm(PULONGLONG Staging, ULONG Bytes, ULONGLONG Root, const LG110_VM_RUN *Runs, ULONG Count)
+{
+    return StageVm(4096, Staging, Bytes, Root, Runs, Count, 0, NULL);
+}
+
+NTSTATUS
+Lg110StagePagingVm(PULONGLONG Staging, ULONG Bytes, ULONGLONG Root, const LG110_VM_RUN *Runs,
+                   ULONG Count, PULONG UsedBytes)
+{
+    if (!UsedBytes || (Count != 2 && Count != 3))
+        return STATUS_INVALID_PARAMETER;
+    return StageVm(4096, Staging, Bytes, Root, Runs, Count, Count - 1, UsedBytes);
+}
+
+NTSTATUS
+Lg110StageProcessVmEx(ULONG PageBytes, PULONGLONG Staging, ULONG Bytes, ULONGLONG Root,
+                      const LG110_VM_RUN *Runs, ULONG Count)
+{
+    return StageVm(PageBytes, Staging, Bytes, Root, Runs, Count, Count, NULL);
+}
+
+NTSTATUS
+Lg110StageProcessVm(PULONGLONG Staging, ULONG Bytes, ULONGLONG Root,
+                    const LG110_VM_RUN *Runs, ULONG Count)
+{
+    return Lg110StageProcessVmEx(LG110_VM_PAGE_BYTES, Staging, Bytes, Root, Runs, Count);
+}

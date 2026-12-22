@@ -1,9 +1,185 @@
-# LG110 kernel library
+# LG110 kernel driver
 
-`lg110` is a static dependency of the 0014:7a25 function driver. The function
-driver owns PnP, locking, power, leases and mappings. Placement and command preparation use caller-owned memory.
-Only the explicit cold-start entry point performs register transactions, through
-caller-supplied callbacks. The GOP/VRAM lease path stays independent of CP boot.
+The PCI owner [lgvram.sys](../lgvram/lgvram.c) binds 0014:7a25 and owns
+BARs, power, DMA, CP and the interrupt. The 0014:7a36 display controller leases
+cursor and scanout storage through the parent. Its display handoff coordinates
+blanking and restoration with the GPU cold start. A resource-free child PDO
+`LGVRAM\LG110` exposes the render-only [WDDM miniport](../lgvram/miniport.c).
+`lg110` is the kernel library shared by these two drivers.
+
+## PCI ownership and adapter identity
+
+[lgvram.c](../lgvram/lgvram.c) reads a complete type-0 header with
+`IRP_MN_READ_CONFIG` and saves the six BAR DWORDs at start. The initial BAR2
+lease requires memory decoding. Before engine startup and active render
+handoff, `LgCheckPci` also requires bus mastering, the original BARs and
+`0014:7a25` revision `01`. The PCI bus driver owns the command register.
+`LgPaired` requires the GPU at function 0 and the display at function 1 of
+the same bus and device. On resume the parent rechecks PCI state and the
+display pairing before restoring render availability. A changed BAR or lost
+bus-master bit leaves the render path unavailable. The
+[lease tests](../lgvram/tests/lease.c) exercise both failure and recovery.
+
+For initial publication the parent requires an interrupt, verified VM
+transfers, 4 KiB GPU pages and registered display recovery callbacks.
+[child.c](../lgvram/child.c) reports an internal bus and forwards the parent's
+bus number and packed device/function address. This lets
+[dxgkrnl](../dxgkrnl/d3dkmt.c) query the real PCI header for KMT while the
+parent retains the BARs and IRQ. The [UMD](../../../dll/directx/lg110/adapter.c)
+checks hardware render type and uses the private identity when the physical
+query is unavailable. A conflicting physical identity fails the open.
+
+[adapter.c](adapter.c) answers `DXGKQAITYPE_UMDRIVERPRIVATE` with the exact
+[version 2 structure](../../../dll/directx/lg110/layout.h). `CopyReady`
+requires GPU MMU, virtual submission, fences and room for the 256 KiB command
+allocation. `GraphicsReady` additionally requires verified graphics, and
+`InverseBlendReady` requires both earlier gates and a successful inverse probe.
+Deploy the matching UMD and miniport together. These fields control private
+operations; the UMD advertises a zero D3D11 pipeline-level mask.
+
+## Render path
+
+* [owner.c](../lgvram/owner.c) partitions BAR2 around the live POST frame,
+  scanout, cursor, VBIOS, engine resources and private submission storage.
+  VidMm sees one CPU-visible local segment. The parent DMA adapter supplies
+  device addresses for the common buffer used to stage paging operations.
+* [execute.c](../lgvram/execute.c) initializes the CP, MMU, IH and rings while
+  both CRTCs are disabled. After display restoration it verifies VMID 1 XDMA
+  fill and pitched copy, then runs the requested graphics checks. WDDM uses
+  40-bit GPU VA with 4 KiB pages and 9/9/10 index bits from leaf to root.
+  The root has 1,024 entries (8 KiB) and 4 KiB alignment. The 16 KiB native
+  self-test configuration is separate from the WDDM page-table layout.
+* [residency.c](residency.c) checks page ownership and permissions and takes
+  a full 128 KiB graphics snapshot including programs and descriptors. The
+  kernel derives a bounded request, reconstructs the original image and
+  compares it before rebuilding for private mappings. Storage and source are
+  read-only; the target is writable. The texture path validates UV and color
+  parameters as integer bit patterns so the kernel uses no floating point.
+  Input assembly, including index and instance fetch, stays in the UMD. The
+  kernel validates the resulting RECTLIST commands, programs and descriptors.
+* `ExecuteRect` recovers the window style, alpha, crop and coverage constants
+  from the snapshot. `BorderPS` builds a ring from geometry and brush constants
+  without a source. `ShadowPS` uses a two-row `R32G32_FLOAT` lookup table.
+  Other sampled rectangles use linear BGRA8 or BGRX8. The resident allocation
+  determines width, height, pitch and format. In particular, BGRX8 (layout 5)
+  requires the alpha-ONE swizzle even for a writable shared import. Changing
+  the descriptor to expose the X byte fails the full image comparison in
+  [copy.c](copy.c). The destination is a writable tiled BGRA8 allocation.
+* The private rebuild also checks progressive layer parameters, the Kawase
+  tap list and optional noise parameters, backdrop material data and the
+  selected visual mode with up to two clip transforms. Rebuilding first at
+  the submitted addresses catches changes to shader words, constants, sampler
+  state and padding. Only the matching image is rebuilt for the private VM.
+* `DecodeFilter` recovers the axis, crop, center weight and up to 32 symmetric
+  pairs. For `p` pairs, the clamped program has `74 + 82p` DWORDs and the
+  mirrored X or Y program has `98 + 114p`. The encoded length includes a
+  separate 20-byte adjustment. The largest `FilterPS` program uses **3,746
+  DWORDs (14,984 bytes)** of the 16 KiB code page. Reconstruction writes
+  directly into private command storage to keep the kernel stack bounded.
+* The win32k and dxgkrnl shared-open bridge carries each NT handle's granted
+  access. VidMm keeps read-only and writable aliases distinct even in one
+  process. CPU mappings, GPU page tables, presentation and subsequent sharing
+  must all honor the alias. Deploy `win32k.sys` and `dxgkrnl.sys` together.
+* The virtual node serializes COPY and GFX. `PublishIb` validates ownership,
+  checks IH status, publishes the ring and verifies VM flush and completion
+  fences. Timeout recovery stops the CP and rechecks late fences. Unretired
+  DMA keeps the memory pinned until quiescence or proven isolation. Final
+  removal closes allocation bindings before allocations and retires the
+  remaining context tree under reference counting.
+
+### Inverse-color verification
+
+The [parent INF](../lgvram/lgvram.inf) sets `GpuPageBytes=4096` and
+`VerifyGraphics=1`. The normal GFX probe checks a clear and partial rectangle
+on a guarded 256×256 tiled target (GFX fences 2/3). `GraphicsReady` requires
+the ring probe and this draw verification. `VerifyInverseBlend` is an opt-in
+device DWORD, default **0**. At value 1, after the ordinary probe succeeds,
+`LgVerifyGraphics` runs two additional passes (GFX fences 4/5):
+
+1. Clear all 65,536 pixels to `0x5d645a23`.
+2. Blend `0xac3355cc` into `[17,198) × [29,116)` with state slot 40 set to
+   `0x78622551`. Expect `0x5d6f73b7` inside, the original background outside
+   and alpha `0x5d` throughout.
+
+The probe compares all pixels on the first readback of each pass and checks
+both guard regions, the rebuilt IB and interrupt status. A pixel mismatch
+with clean interrupt status leaves ordinary graphics online and inverse
+blending disabled. Guard corruption,
+invalid command storage, IH faults or fence failures stop engine startup.
+The owner clears verification on quiesce and derives readiness again on restart.
+
+The residency decoder checks IB DWORD 44 before dispatch. `Lg110ExecutePrivateRect`
+checks the decoded solid control or texture mode 3 again before private rebuild.
+Both require `Adapter.InverseBlendReady == TRUE`. The
+[residency test](tests/residency.c) covers `FALSE`, noncanonical value 2 and
+revocation between those checks. It also flips each control bit separately and
+alters target permissions, code, descriptors and padding. Rejections return
+`STATUS_INVALID_PARAMETER` with unchanged WPTR, flush and final fences, WDDM
+completion fence, interrupt count and DPC count. A valid retry advances the
+GFX ring by 32 DWORDs and completes once after both fences match.
+
+## Reference code and firmware licensing
+
+LiberNT uses [GPLv3](../../../COPYING) and preserves the licences in existing
+file headers. Follow the [contribution rules](../../../CONTRIBUTING.md#copyright-and-licences)
+when comparing the driver to other implementations:
+
+* The [LG1xx Gallium and ACO sources](https://github.com/leesin872/lg110-open-gpu/tree/db2c49b86b9459f44abe73b7c2f2202bdc031cad/src/userspace/mesa-lg1xx/src/gallium/drivers/lg1xx)
+  carry MIT identifiers (Copyright 2026 Loongson LG110 (7A2000) open-source
+  driver project). The optional host comparisons in `tests/nir/run.py`,
+  `tests/draw.c` and `tests/texture.c` under `dll/directx/lg110` use a separate
+  checkout. Retain the copyright and [MIT permission notice](https://spdx.org/licenses/MIT.html)
+  with any copies or substantial portions, including in redistributed tools.
+  The installed drivers build from LiberNT sources. Review other directories,
+  including the ISA tables and recorded outputs, separately before reuse.
+* Use Linux DRM, gsgpu and the [AOSC DKMS sources](https://github.com/AOSC-Tracking/loonggpu-kernel-dkms/tree/42e77cbbe9a52b2ef0b15097ff1fdcd951c9b8ee)
+  to cross-check hardware behaviour only. Implement register transitions and
+  packet formats independently. The AOSC package contains mixed file notices;
+  its module tag gives no file-level permission. In particular, GPL-2.0-only
+  code cannot be combined with this GPLv3 driver. LiberNT also prohibits
+  copying GPL code from Linux when the file permits later GPL versions.
+  The AOSC host utility `dll/directx/lg110/tests/aosc.c` uses the installed
+  [public DRM header](https://github.com/AOSC-Tracking/loonggpu-kernel-dkms/blob/42e77cbbe9a52b2ef0b15097ff1fdcd951c9b8ee/include/loonggpu_drm.h),
+  which carries its own MIT grant. Preserve its notices with any copies.
+* `lg100_cp.bin` is a separate Loongson binary. The AOSC package
+  `firmware-loongson-graphics` version `2:1.0.2+lnd25.1` ships the
+  [driver agreement](https://github.com/leesin872/lg110-open-gpu/blob/db2c49b86b9459f44abe73b7c2f2202bdc031cad/firmware/LOONGGPU-firmware-EULA.txt)
+  in `/usr/share/doc/firmware-loongson-graphics/copyright`. Section 2.1.2
+  concerns software designed exclusively for Linux or its derivatives;
+  section 2.1.3 restricts component separation. Obtain confirmation from
+  Loongson covering standalone use and redistribution with LiberNT before
+  relying on either permission. Keep the binary out of source, build packages,
+  disk images and release assets. The digest below checks identity only.
+
+## QA612 deployment
+
+Build `lgvram`, `lg110kmd`, `lg110kmd_inf_files` and `lg110um` together.
+The runtime loader looks for separately licensed firmware at
+`System32\drivers\loonggpu\lg100_cp.bin` on the target. GPU startup requires
+that file; the display controller can use the firmware framebuffer independently.
+The [board test instructions](../../../dll/directx/lg110/README.md) separate
+AOSC packet tests from a full LiberNT WDDM submission.
+
+After changing `lg110um.dll` or `dwmcore.dll`, regenerate the Code Integrity
+catalog with the [ci_catalog target](../../../sdk/cmake/ci.cmake) and relink
+`ntoskrnl.exe`. Run the QA612 offline migration check on a saved SYSTEM hive
+before staging the package. `qa612-lg110.py` resolves the current files from
+`boot/preinstall.Debug.lst` and computes each DLL's PE extent and digest with
+[catalog_identity](../../../sdk/lib/ci/catalog.py). Require a passing repeat plan
+and `Kernel CI identity verified:` for both DLLs in the rebuilt kernel.
+The migration log records whole-file SHA-256 hashes separately. Stage these
+**10 files** under `Windows` together:
+
+* `System32`: `ntoskrnl.exe`, `win32k.sys`, `dwmcore.dll`, `lg110um.dll`.
+* `System32\drivers`: `dxgkrnl.sys`, `BasicDisplay.sys`, `lgvram.sys`,
+  `lg110kmd.sys`.
+* `INF`: `lgvram.inf`, `lg110kmd.inf`.
+
+Keep the matching SYSTEM hive and files for rollback. The selective migration
+updates the PCI parent package and registers the `LGVRAM\LG110` child with
+both services demand-start. In `gfx/gpu-hive.log` the saved hive passed
+flat and mapped CMLIB readback (4,419 keys, 10,365 values) and repeat planning.
+The diagnostic executables are built separately.
 
 ## Sharing BAR2 with 0014:7a36
 
@@ -139,6 +315,31 @@ retain ownership for recovery. There is no speculative status clear, pointer
 reset, retry or display reprogramming in this helper.
 
 ## Evidence and tests
+
+The host run in `gfx/tests.log` passed **37/37 tests**. `lg110.residency`
+passed **1,846 checks**, including both mirror axes, styled windows, BGRX8,
+shadow, progressive, Kawase, backdrop, visual and inverse-blend reconstruction.
+The [engine fixture](../lgvram/tests/engine.c) injects pixel, guard, IB, IH
+and dual-fence faults. The miniport, adapter, context and submit fixtures
+passed 218,121, 323, 302 and 578 checks respectively.
+
+The restricted UMD translator covers **22/22 DWM entries** (3 vertex and
+19 pixel shaders) under the [rectangle restrictions](../../../dll/directx/lg110/README.md#input-assembly-and-restricted-dwm-shaders).
+The separate [offline ISA experiment](../../../dll/directx/lg110/README.md#offline-shader-compilation)
+produced code for **17/22** with the single-mip contract. Standard D3D11
+device creation still requires an advertised feature level. Use
+`lg110_standard.exe --handshake` to inspect PCI identity, private readiness
+and the FL 11.0/10.1/10.0 negotiation independently.
+
+**Recorded QA612 hardware results** under AOSC cover an 8,294,400-byte
+XDMA fill and copy plus a 640×359 pitched rectangle with guard checks
+(`gfx/hardware-xdma.log`). GFX clear, rectangle, inverse blend, and BGRA8
+and BGRX8 sampling matched readback. The rounded window had two one-unit
+blue differences (`gfx/mirror/hardware-gfx.log`). For LiberNT, capture the
+engine probe and WDDM fence logs separately. The direct DDI target is **20
+readbacks, 1,196,032 pixels across two devices** with `lg110_hardware.exe`.
+Record DWM selection and display-controller scanout separately. See the
+[UMD test instructions](../../../dll/directx/lg110/README.md#qa612-hardware-run-on-libernt).
 
 * Loongson 7A2000 user manual V1.2, §§3.1–3.2, especially tables 3-4 and 3-5:
   PCI BAR2/3 sizing and separate GPU/DC address windows. WDK `IRP_MN_START_DEVICE`

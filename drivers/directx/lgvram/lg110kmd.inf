@@ -1,0 +1,48 @@
+; PROJECT:     LiberNT LG110
+; LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
+; PURPOSE:     Install the LG110 render-only miniport on the GPU owner's child
+; COPYRIGHT:   Copyright 2026 LiberNT
+
+[Version]
+Signature="$Windows NT$"
+LayoutFile=layout.inf
+Class=Display
+ClassGUID={4D36E968-E325-11CE-BFC1-08002BE10318}
+Provider=%LiberNT%
+DriverVer=12/21/2026,1.0.0.0
+
+[Manufacturer]
+%LiberNT%=LiberNT,NTloongarch64
+
+[LiberNT.NTloongarch64]
+%DeviceDesc%=LgRender,LGVRAM\LG110
+
+[DestinationDirs]
+DefaultDestDir=12
+LgRender.User=11
+
+[LgRender.NT]
+CopyFiles=@lg110kmd.sys,LgRender.User
+AddReg=LgRender.Settings
+
+[LgRender.User]
+lg110um.dll
+
+[LgRender.Settings]
+HKR,,UserModeDriverName,0x00010000,"<>","lg110um.dll","lg110um.dll"
+HKR,,VgaCompatible,0x00010001,0
+
+[LgRender.NT.Services]
+AddService=lg110kmd,0x00000002,LgRender.Service
+
+[LgRender.Service]
+DisplayName=%DeviceDesc%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\lg110kmd.sys
+LoadOrderGroup=Video
+
+[Strings]
+LiberNT="LiberNT"
+DeviceDesc="Loongson LG110 Render Adapter"

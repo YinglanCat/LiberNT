@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT LG110 tests
  * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
- * PURPOSE:     Check user-mode XDMA builders against independent KMD authorization
+ * PURPOSE:     Check XDMA authorization and KMD-private RECTLIST reconstruction
  * COPYRIGHT:   Copyright 2026 Zhou Ji Yang <yinglanxing@gmail.com>
  */
 #include "../lg110_packets.h"
@@ -342,10 +342,256 @@ TestRectangle(void)
     return 0;
 }
 
+#define DRAW_PAGE_WORDS (LG110_CODE_PAGE / sizeof(uint32_t))
+
+static int PrivateObject;
+static uint32_t Snapshot[8 * DRAW_PAGE_WORDS];
+static uint32_t Rebuilt[RTL_NUMBER_OF(Snapshot) + 1];
+static uint32_t Expected[RTL_NUMBER_OF(Snapshot)];
+static const LG110_XDMA_MAPPING Storage = {
+    &Space, &IbObject, 0, 0x1ffff8000ULL, LG110_CODE_PAGE + sizeof(Snapshot), TRUE, TRUE, FALSE
+};
+static const LG110_XDMA_MAPPING Target = {
+    &Space, &DestinationObject, 0, 0x300000000ULL, 256ULL * 256 * 4, TRUE, FALSE, TRUE
+};
+static const LG110_XDMA_MAPPING Private = {
+    &Space, &PrivateObject, 0, 0x400000000ULL, sizeof(Snapshot), TRUE, TRUE, FALSE
+};
+static const LG110_RECT_REQUEST Rect = {
+    {&Storage, LG110_CODE_PAGE}, {&Target, 0}, 17, 29, 198, 116, 0xff336699, {0}
+};
+
+static int
+MakeImage(const LG110_RECT_REQUEST *Request, uint32_t *Image)
+{
+    LG110_DRAW Draw;
+
+    if (!Lg110BuildRect(&Draw, Span(Request->Storage), Span(Request->Target), Request->Left,
+                        Request->Top, Request->Right, Request->Bottom, Request->Bgra))
+        return 0;
+    memset(Image, 0, sizeof(Snapshot));
+    memcpy(Image, Draw.Ib, sizeof(Draw.Ib));
+    memcpy(Image + DRAW_PAGE_WORDS, Draw.Vertex, sizeof(Draw.Vertex));
+    memcpy(Image + 2 * DRAW_PAGE_WORDS, Draw.Pixel, sizeof(Draw.Pixel));
+    return 1;
+}
+
+static NTSTATUS
+ValidateRect(const LG110_RECT_REQUEST *Request)
+{
+    return Lg110ValidateRectIb(Request, Snapshot, sizeof(Snapshot), LG110_DRAW_WORDS);
+}
+
+static NTSTATUS
+RebuildRect(const LG110_XDMA_BINDING *Binding, uint32_t *Output, SIZE_T Capacity)
+{
+    return Lg110RebuildRectIb(&Rect, Snapshot, sizeof(Snapshot), LG110_DRAW_WORDS, Binding, Output, Capacity);
+}
+
+static int
+TestRectImage(void)
+{
+    LG110_RECT_REQUEST R = Rect;
+    LG110_XDMA_BINDING Binding = {&Private, 0};
+    SIZE_T Index;
+
+    CHECK(MakeImage(&Rect, Snapshot));
+    CHECK(ValidateRect(&Rect) == STATUS_SUCCESS);
+    CHECK(ValidateRect(NULL) == STATUS_INVALID_PARAMETER);
+    CHECK(Lg110ValidateRectIb(&Rect, NULL, sizeof(Snapshot), 144) == STATUS_INVALID_PARAMETER);
+    CHECK(Lg110ValidateRectIb(&Rect, (const uint32_t *)((UCHAR *)Snapshot + 1), sizeof(Snapshot), 144)
+          == STATUS_INVALID_PARAMETER);
+    CHECK(Lg110ValidateRectIb(&Rect, Snapshot, sizeof(Snapshot) - 1, 144) == STATUS_INVALID_PARAMETER);
+    CHECK(Lg110ValidateRectIb(&Rect, Snapshot, sizeof(Snapshot) + 1, 144) == STATUS_INVALID_PARAMETER);
+    CHECK(Lg110ValidateRectIb(&Rect, Snapshot, sizeof(Snapshot), 143) == STATUS_INVALID_PARAMETER);
+    CHECK(Lg110ValidateRectIb(&Rect, Snapshot, sizeof(Snapshot), 145) == STATUS_INVALID_PARAMETER);
+    CHECK(Lg110ValidateRectIb(&Rect, Snapshot, sizeof(Snapshot), (SIZE_T)-1) == STATUS_INVALID_PARAMETER);
+    for (Index = 0; Index < RTL_NUMBER_OF(Snapshot); ++Index)
+    {
+        Snapshot[Index] ^= 1u << (Index % 32);
+        CHECK(ValidateRect(&Rect) == STATUS_INVALID_PARAMETER);
+        Snapshot[Index] ^= 1u << (Index % 32);
+    }
+    R.Left++;
+    CHECK(ValidateRect(&R) == STATUS_INVALID_PARAMETER);
+    R = Rect;
+    R.Bgra ^= 0x01000000;
+    CHECK(ValidateRect(&R) == STATUS_INVALID_PARAMETER);
+    R = Rect;
+    R.Right = 257;
+    CHECK(ValidateRect(&R) == STATUS_INVALID_PARAMETER);
+    R.Right = R.Left;
+    CHECK(ValidateRect(&R) == STATUS_INVALID_PARAMETER);
+    R.Left = R.Top = 255;
+    R.Bottom = R.Right = 256;
+    CHECK(MakeImage(&R, Snapshot) && ValidateRect(&R) == STATUS_SUCCESS);
+    CHECK(MakeImage(&Rect, Snapshot));
+    R = Rect;
+    R.Storage = Binding;
+    CHECK(MakeImage(&R, Expected));
+    memset(Rebuilt, 0xa5, sizeof(Rebuilt));
+    CHECK(RebuildRect(&Binding, Rebuilt, sizeof(Rebuilt)) == STATUS_SUCCESS);
+    CHECK(Rebuilt[RTL_NUMBER_OF(Snapshot)] == 0xa5a5a5a5);
+    CHECK(Snapshot[74] == 0 && Snapshot[75] == 2 && Snapshot[98] == 0x4000);
+    CHECK(Rebuilt[74] == 0x4000 && Rebuilt[75] == 4 && Rebuilt[98] == 0x8000);
+    CHECK(Rebuilt[80] == 0x10000 && Rebuilt[104] == 0x10080 && Rebuilt[110] == 0x12000);
+    CHECK(Rebuilt[54] == Snapshot[54] && Rebuilt[55] == Snapshot[55]);
+    memset(Snapshot, 0xff, sizeof(Snapshot));
+    CHECK(!memcmp(Expected, Rebuilt, sizeof(Expected)));
+    CHECK(MakeImage(&Rect, Snapshot));
+    Snapshot[4 * DRAW_PAGE_WORDS] = 1;
+    memset(Rebuilt, 0x5a, sizeof(Rebuilt));
+    memset(Expected, 0x5a, sizeof(Expected));
+    CHECK(RebuildRect(&Binding, Rebuilt, sizeof(Rebuilt)) == STATUS_INVALID_PARAMETER);
+    CHECK(!memcmp(Expected, Rebuilt, sizeof(Expected)));
+    return 0;
+}
+
+static int
+TestRectMappings(void)
+{
+    LG110_RECT_REQUEST R = Rect;
+    LG110_XDMA_MAPPING M = Storage;
+    LG110_XDMA_BINDING Binding = {&M, 0};
+
+    CHECK(MakeImage(&Rect, Snapshot));
+    R.Storage.Mapping = &M;
+    M.Writable = TRUE;
+    CHECK(ValidateRect(&R) == STATUS_INVALID_PARAMETER);
+    M = Storage;
+    M.Readable = FALSE;
+    CHECK(ValidateRect(&R) == STATUS_INVALID_PARAMETER);
+    M = Storage;
+    --M.SizeBytes;
+    CHECK(ValidateRect(&R) == STATUS_INVALID_PARAMETER);
+    M = Storage;
+    M.BackingOffset = MAXULONGLONG;
+    CHECK(ValidateRect(&R) == STATUS_INVALID_PARAMETER);
+    M = Storage;
+    R.Storage.Offset = 0;
+    CHECK(ValidateRect(&R) == STATUS_INVALID_PARAMETER);
+    R = Rect;
+    R.Target.Mapping = &M;
+    M = Target;
+    M.Writable = FALSE;
+    CHECK(ValidateRect(&R) == STATUS_INVALID_PARAMETER);
+    M = Target;
+    M.AddressSpace = &PrivateObject;
+    CHECK(ValidateRect(&R) == STATUS_INVALID_PARAMETER);
+    M = Target;
+    --M.SizeBytes;
+    CHECK(ValidateRect(&R) == STATUS_INVALID_PARAMETER);
+    M = Target;
+    M.GpuVa += LG110_CODE_PAGE;
+    CHECK(ValidateRect(&R) == STATUS_INVALID_PARAMETER);
+    M = Target;
+    M.Backing = Storage.Backing;
+    M.BackingOffset = Storage.SizeBytes - 1;
+    CHECK(ValidateRect(&R) == STATUS_INVALID_PARAMETER);
+    ++M.BackingOffset;
+    CHECK(ValidateRect(&R) == STATUS_SUCCESS);
+
+    M = Private;
+    memset(Rebuilt, 0x5a, sizeof(Rebuilt));
+    CHECK(RebuildRect(NULL, Rebuilt, sizeof(Rebuilt)) == STATUS_INVALID_PARAMETER);
+    CHECK(RebuildRect(&Binding, NULL, sizeof(Rebuilt)) == STATUS_INVALID_PARAMETER);
+    CHECK(RebuildRect(&Binding, Rebuilt, sizeof(Snapshot) - 1) == STATUS_INVALID_PARAMETER);
+    CHECK(RebuildRect(&Binding, Snapshot, sizeof(Snapshot)) == STATUS_INVALID_PARAMETER);
+    CHECK(RebuildRect(&Binding, Snapshot + 1, sizeof(Snapshot)) == STATUS_INVALID_PARAMETER);
+    CHECK(RebuildRect(&Binding, (uint32_t *)&M, sizeof(Snapshot)) == STATUS_INVALID_PARAMETER);
+    CHECK(RebuildRect(&Binding, (uint32_t *)((UCHAR *)Rebuilt + 1), sizeof(Snapshot)) == STATUS_INVALID_PARAMETER);
+    M.Resident = FALSE;
+    CHECK(RebuildRect(&Binding, Rebuilt, sizeof(Rebuilt)) == STATUS_INVALID_PARAMETER);
+    M = Private;
+    M.Writable = TRUE;
+    CHECK(RebuildRect(&Binding, Rebuilt, sizeof(Rebuilt)) == STATUS_INVALID_PARAMETER);
+    M = Private;
+    M.AddressSpace = &PrivateObject;
+    CHECK(RebuildRect(&Binding, Rebuilt, sizeof(Rebuilt)) == STATUS_INVALID_PARAMETER);
+    M = Private;
+    --M.SizeBytes;
+    CHECK(RebuildRect(&Binding, Rebuilt, sizeof(Rebuilt)) == STATUS_INVALID_PARAMETER);
+    M = Private;
+    M.GpuVa += 4;
+    CHECK(RebuildRect(&Binding, Rebuilt, sizeof(Rebuilt)) == STATUS_INVALID_PARAMETER);
+    M.GpuVa = Target.GpuVa - LG110_CODE_PAGE;
+    CHECK(RebuildRect(&Binding, Rebuilt, sizeof(Rebuilt)) == STATUS_INVALID_PARAMETER);
+    M.GpuVa = Storage.GpuVa + sizeof(Snapshot);
+    CHECK(RebuildRect(&Binding, Rebuilt, sizeof(Rebuilt)) == STATUS_INVALID_PARAMETER);
+    M = Private;
+    M.Backing = Storage.Backing;
+    M.BackingOffset = Storage.SizeBytes - 1;
+    CHECK(RebuildRect(&Binding, Rebuilt, sizeof(Rebuilt)) == STATUS_INVALID_PARAMETER);
+    M.Backing = Target.Backing;
+    M.BackingOffset = Target.SizeBytes - 1;
+    CHECK(RebuildRect(&Binding, Rebuilt, sizeof(Rebuilt)) == STATUS_INVALID_PARAMETER);
+    memset(Expected, 0x5a, sizeof(Expected));
+    CHECK(!memcmp(Expected, Rebuilt, sizeof(Expected)) && Rebuilt[RTL_NUMBER_OF(Snapshot)] == 0x5a5a5a5a);
+
+    M = Private;
+    M.SizeBytes += LG110_CODE_PAGE;
+    M.GpuVa = (1ULL << 40) - (1ULL << 20) - M.SizeBytes;
+    Binding.Offset = LG110_CODE_PAGE;
+    CHECK(RebuildRect(&Binding, Rebuilt, sizeof(Snapshot)) == STATUS_SUCCESS);
+    CHECK(Rebuilt[74] == 0xffee4000 && Rebuilt[75] == 0xff);
+    ++M.SizeBytes;
+    CHECK(RebuildRect(&Binding, Rebuilt, sizeof(Snapshot)) == STATUS_INVALID_PARAMETER);
+    return 0;
+}
+
+static int
+TestDecode(void)
+{
+    LG110_XDMA_MAPPING Maps[] = {Ib, Src, Dst};
+    LG110_XDMA_REQUEST Result = {0}, Input = Fill;
+    SIZE_T Count;
+    ULONGLONG Address = Ib.GpuVa + 256;
+
+    for (ULONG Pass = 0; Pass < 2; ++Pass)
+    {
+        Input = Pass ? Copy : Fill;
+        Input.Bytes = 8294400;
+        Count = Build(&Input);
+        CHECK(Count == 24);
+        CHECK(Lg110DecodeXdmaIb(&Space, Maps, 3, Address, Buffer, Count, &Result) == STATUS_SUCCESS);
+        CHECK(Result.Operation == Input.Operation && Result.Bytes == Input.Bytes && Result.Pattern == Input.Pattern);
+        CHECK(Result.Ib.Mapping == Maps && Result.Ib.Offset == 256 && Result.Destination.Mapping == Maps + 2);
+        CHECK(Result.Destination.Offset == 512 && Result.Source.Mapping == (Pass ? Maps + 1 : NULL));
+        CHECK(Result.Source.Offset == (Pass ? 1024 : 0));
+    }
+    Count = Lg110BuildXdmaCopyRect(Buffer, RTL_NUMBER_OF(Buffer), Span(Copy.Destination), 7680,
+                                   Span(Copy.Source), 4096, 2560, 359);
+    CHECK(Count == 3232);
+    CHECK(Lg110DecodeXdmaIb(&Space, Maps, 3, Address, Buffer, Count, &Result) == STATUS_SUCCESS);
+    CHECK(Result.Operation == Lg110XdmaCopyRect && Result.Rows == 359 && Result.Bytes == 2560);
+    CHECK(Result.SourcePitch == 4096 && Result.DestinationPitch == 7680);
+    for (SIZE_T Word = 0; Word < Count; ++Word)
+    {
+        Buffer[Word] ^= 0x80000000u;
+        CHECK(Lg110DecodeXdmaIb(&Space, Maps, 3, Address, Buffer, Count, &Result) == STATUS_INVALID_PARAMETER);
+        Buffer[Word] ^= 0x80000000u;
+    }
+    CHECK(Lg110DecodeXdmaIb(&Space, Maps, 2, Address, Buffer, Count, &Result) == STATUS_INVALID_PARAMETER);
+    CHECK(Lg110DecodeXdmaIb(&Space, Maps, 3, Address + 4, Buffer, Count, &Result) == STATUS_INVALID_PARAMETER);
+    CHECK(Lg110DecodeXdmaIb(&Space, Maps, 3, Address, Buffer, Count - 8, &Result) == STATUS_INVALID_PARAMETER);
+    Maps[1].Resident = FALSE;
+    CHECK(Lg110DecodeXdmaIb(&Space, Maps, 3, Address, Buffer, Count, &Result) == STATUS_INVALID_PARAMETER);
+    Maps[1] = Src;
+    Maps[2].AddressSpace = &DestinationObject;
+    CHECK(Lg110DecodeXdmaIb(&Space, Maps, 3, Address, Buffer, Count, &Result) == STATUS_INVALID_PARAMETER);
+    Maps[2] = Dst;
+    Maps[2].GpuVa = Src.GpuVa + Src.SizeBytes - 1;
+    CHECK(Lg110DecodeXdmaIb(&Space, Maps, 3, Address, Buffer, Count, &Result) == STATUS_INVALID_PARAMETER);
+    CHECK(Result.Operation == Lg110XdmaCopyRect && Result.Rows == 359 && Result.Bytes == 2560);
+    return 0;
+}
+
 int main(void)
 {
-    if (TestBuilders() || TestStream() || TestBindings() || TestAliases() || TestRectangle())
+    if (TestDecode() || TestBuilders() || TestStream() || TestBindings() || TestAliases() || TestRectangle())
         return 1;
-    puts("LG110 UMD/KMD XDMA validation: PASS");
+    if (TestRectImage() || TestRectMappings())
+        return 1;
+    puts("LG110 UMD/KMD XDMA and RECTLIST validation: PASS");
     return 0;
 }

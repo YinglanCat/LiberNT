@@ -43,6 +43,18 @@ Lg110CpRead(const LG110_CP_IO *Io, ULONG Offset, PULONG Value)
 }
 
 static NTSTATUS
+Lg110CheckCpIo(const LG110_CP_IO *Io)
+{
+    if (!Io || !Io->Context || !Io->Read32 || !Io->Write32 || !Io->DelayUs)
+        return STATUS_INVALID_PARAMETER;
+    if (Io->PowerState != PowerDeviceD0 || !Io->ExclusiveColdStart)
+        return STATUS_INVALID_DEVICE_STATE;
+    if (Io->Mapping.Length != 0x100 || Io->Mapping.Base.QuadPart <= 0 || (Io->Mapping.Base.LowPart & 0xff))
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS
 Lg110CpSetRun(const LG110_CP_IO *Io, BOOLEAN Run)
 {
     NTSTATUS Status;
@@ -55,7 +67,27 @@ Lg110CpSetRun(const LG110_CP_IO *Io, BOOLEAN Run)
     Status = Lg110CpCompletion(Io->Write32(Io->Context, CP_EC_CONTROL, Control));
     if (Status != STATUS_SUCCESS)
         return Status;
-    return Lg110CpCompletion(Io->DelayUs(Io->Context, CP_SETTLE_US));
+    Status = Lg110CpCompletion(Io->DelayUs(Io->Context, CP_SETTLE_US));
+    if (Status != STATUS_SUCCESS || Run)
+        return Status;
+    Status = Lg110CpRead(Io, CP_EC_CONTROL, &Control);
+    if (Status != STATUS_SUCCESS)
+        return Status;
+    return (Control & CP_EC_RUN) ? STATUS_DEVICE_DATA_ERROR : STATUS_SUCCESS;
+}
+
+_IRQL_requires_(PASSIVE_LEVEL)
+NTSTATUS
+Lg110StopCp(const LG110_CP_IO *Io)
+{
+    NTSTATUS Status;
+
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL)
+        return STATUS_INVALID_DEVICE_STATE;
+    Status = Lg110CheckCpIo(Io);
+    if (Status != STATUS_SUCCESS)
+        return Status;
+    return Lg110CpSetRun(Io, FALSE);
 }
 
 static NTSTATUS
@@ -86,6 +118,7 @@ Lg110BootCp(const LG110_RESOURCES *Resources,
             ULONG Capacity,
             LG110_CP_INFO *Info)
 {
+    static const ULONG QueuePointers[] = {0x24, 0x28, 0x38, 0x3c, 0x4c, 0x50};
     LG110_CP_INFO Result;
     ULONG Count, Index, Written;
     NTSTATUS Status;
@@ -95,13 +128,14 @@ Lg110BootCp(const LG110_RESOURCES *Resources,
     if (!Info)
         return STATUS_INVALID_PARAMETER;
     RtlZeroMemory(Info, sizeof(*Info));
-    if (!Resources || !Io || !Io->Context || !Io->Read32 || !Io->Write32 || !Io->DelayUs)
+    if (!Resources)
         return STATUS_INVALID_PARAMETER;
-    if (Io->PowerState != PowerDeviceD0 || !Io->ExclusiveColdStart ||
-        !Io->FirmwareDisplayReleased || !Io->BothCrtcsDisabled)
+    Status = Lg110CheckCpIo(Io);
+    if (Status != STATUS_SUCCESS)
+        return Status;
+    if (!Io->FirmwareDisplayReleased || !Io->BothCrtcsDisabled)
         return STATUS_INVALID_DEVICE_STATE;
-    if (Resources->Bar0.Length != 0x100 || Resources->Bar0.Base.QuadPart <= 0 ||
-        (Resources->Bar0.Base.LowPart & 0xff) || Io->Mapping.Length != Resources->Bar0.Length ||
+    if (Io->Mapping.Length != Resources->Bar0.Length ||
         Io->Mapping.Base.QuadPart != Resources->Bar0.Base.QuadPart)
         return STATUS_DEVICE_CONFIGURATION_ERROR;
 
@@ -111,6 +145,16 @@ Lg110BootCp(const LG110_RESOURCES *Resources,
     Status = Lg110CpSetRun(Io, FALSE);
     if (Status != STATUS_SUCCESS)
         return Status;
+    for (Index = 0; Index < RTL_NUMBER_OF(QueuePointers); ++Index)
+    {
+        ULONG Pointer;
+
+        Status = Lg110CpRead(Io, QueuePointers[Index], &Pointer);
+        if (Status != STATUS_SUCCESS)
+            return Status;
+        if (Pointer)
+            return STATUS_DEVICE_BUSY;
+    }
     for (Index = 0; Index < Count; ++Index)
     {
         Status = Lg110CpCompletion(Io->Write32(Io->Context, CP_FW_PORT, Staging[Index]));

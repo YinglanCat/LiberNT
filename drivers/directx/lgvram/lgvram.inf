@@ -1,0 +1,45 @@
+; PROJECT:     LiberNT LG110 VRAM
+; LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+; PURPOSE:     Bind the VRAM owner to the LG110 GPU function
+; COPYRIGHT:   Copyright 2026 LiberNT
+
+[Version]
+Signature="$Windows NT$"
+LayoutFile=layout.inf
+Class=System
+ClassGUID={4D36E97D-E325-11CE-BFC1-08002BE10318}
+Provider=%LiberNT%
+DriverVer=12/21/2026,1.0.0.1
+
+[Manufacturer]
+%LiberNT%=LiberNT,NTloongarch64
+
+[LiberNT.NTloongarch64]
+%DeviceDesc%=LgVram,PCI\VEN_0014&DEV_7A25&REV_01
+
+[DestinationDirs]
+DefaultDestDir=12
+
+[LgVram.NT]
+CopyFiles=@lgvram.sys
+
+[LgVram.NT.HW]
+AddReg=LgVram.Hardware
+
+[LgVram.Hardware]
+HKR,,GpuPageBytes,0x00010001,4096
+HKR,,VerifyGraphics,0x00010001,1
+
+[LgVram.NT.Services]
+AddService=lgvram,0x00000002,LgVram.Service
+
+[LgVram.Service]
+DisplayName=%DeviceDesc%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\lgvram.sys
+
+[Strings]
+LiberNT="LiberNT"
+DeviceDesc="Loongson LG110 VRAM Controller"

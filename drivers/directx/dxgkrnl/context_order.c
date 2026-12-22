@@ -932,6 +932,8 @@ Failure:
     return Status;
 }
 
+static volatile LONG64 LgAdmitSync, LgAdmitMutex, LgAdmitAdmit;
+static volatile LONG LgAdmitSignalCalls;
 static NTSTATUS DxgkpContextOrderAdmitSignalOnce(_In_reads_(ContextCount) PDXGKRNL_CONTEXT const *Contexts, _In_ ULONG ContextCount, _In_ DXGK_CONTEXT_SYNC_OPERATION SyncOperation, _In_reads_opt_(ObjectCount) const D3DKMT_HANDLE *ObjectHandles, _In_ ULONG ObjectCount, _In_ ULONG SignalFlags, _In_ UINT64 PayloadValue, _In_reads_opt_(ObjectCount) CONST UINT64 *PayloadValueArray, _In_ KPROCESSOR_MODE AccessMode)
 {
     PDXGKRNL_CONTEXT SortedContexts[DXGMMS2_CONTEXT_STREAM_MAX_BROADCAST_CONTEXTS];
@@ -963,10 +965,14 @@ static NTSTATUS DxgkpContextOrderAdmitSignalOnce(_In_reads_(ContextCount) PDXGKR
                 return STATUS_INVALID_PARAMETER;
         }
     }
+    {
+    ULONGLONG T0 = KeQueryInterruptTime();
     Capture = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Capture), DXGK_CONTEXT_ORDER_OPERATION_TAG);
     if (Capture == NULL)
         return STATUS_INSUFFICIENT_RESOURCES;
     Status = DxgkContextSyncCapture(Device, Device->OwnerProcess, AccessMode, SyncOperation, ObjectHandles, ObjectCount, SignalFlags, PayloadValue, PayloadValueArray, Capture);
+    LgAdmitSync += (LONG64)(KeQueryInterruptTime() - T0);
+    }
     if (!NT_SUCCESS(Status))
     {
         ExFreePoolWithTag(Capture, DXGK_CONTEXT_ORDER_OPERATION_TAG);
@@ -980,8 +986,12 @@ static NTSTATUS DxgkpContextOrderAdmitSignalOnce(_In_reads_(ContextCount) PDXGKR
         return STATUS_INSUFFICIENT_RESOURCES;
     }
     DxgkpContextOrderSortContexts(SortedContexts, Contexts, ContextCount);
+    {
+    ULONGLONG T1 = KeQueryInterruptTime();
     for (LockedCount = 0; LockedCount < ContextCount; ++LockedCount)
         (VOID)KeWaitForSingleObject(&SortedContexts[LockedCount]->StreamAdmissionMutex, Executive, KernelMode, FALSE, NULL);
+    LgAdmitMutex += (LONG64)(KeQueryInterruptTime() - T1);
+    }
     for (ContextIndex = 0; ContextIndex < ContextCount; ++ContextIndex)
     {
         if (InterlockedCompareExchange(&Contexts[ContextIndex]->StreamStopping, 0, 0) != 0 || !DxgkReferenceContext(Contexts[ContextIndex]))
@@ -1030,7 +1040,11 @@ static NTSTATUS DxgkpContextOrderAdmitSignalOnce(_In_reads_(ContextCount) PDXGKR
     Info.ObjectId = (ULONGLONG)(ULONG_PTR)Operation;
     Info.FenceValue = PayloadValue;
     Info.ClientTag = (ULONGLONG)(ULONG_PTR)Operation;
+    {
+    ULONGLONG T2 = KeQueryInterruptTime();
     Status = Interface.AdmitSignal(Interface.AdapterHandle, &Info, &TransactionId);
+    LgAdmitAdmit += (LONG64)(KeQueryInterruptTime() - T2);
+    }
     if (!NT_SUCCESS(Status))
         goto Failure;
     ASSERT(TransactionId != 0);
@@ -1051,32 +1065,81 @@ Failure:
     return Status;
 }
 
+static volatile LONG g_LgAdmitCount, g_LgAdmitBusy;
+static volatile LONG64 g_LgAdmitOnceTicks, g_LgAdmitWaitTicks, g_LgAdmitTotalTicks;
+
 NTSTATUS DxgkContextOrderAdmitSignal(_In_reads_(ContextCount) PDXGKRNL_CONTEXT const *Contexts, _In_ ULONG ContextCount, _In_ DXGK_CONTEXT_SYNC_OPERATION SyncOperation, _In_reads_opt_(ObjectCount) const D3DKMT_HANDLE *ObjectHandles, _In_ ULONG ObjectCount, _In_ ULONG SignalFlags, _In_ UINT64 PayloadValue, _In_reads_opt_(ObjectCount) CONST UINT64 *PayloadValueArray, _In_ KPROCESSOR_MODE AccessMode)
 {
-    ULONGLONG Deadline = 0;
-    ULONG Index;
-    NTSTATUS Status;
+    ULONGLONG Deadline = 0, Start = KeQueryInterruptTime(), OnceTicks = 0, WaitTicks = 0;
+    ULONG Index, Busy = 0;
+    NTSTATUS Status, Result;
 
     PAGED_CODE();
     for (;;)
     {
+        ULONGLONG T = KeQueryInterruptTime();
         Status = DxgkpContextOrderAdmitSignalOnce(Contexts, ContextCount, SyncOperation, ObjectHandles, ObjectCount,
                                                   SignalFlags, PayloadValue, PayloadValueArray, AccessMode);
+        OnceTicks += KeQueryInterruptTime() - T;
         if (Status != STATUS_DEVICE_BUSY)
-            return Status;
+        {
+            Result = Status;
+            goto Done;
+        }
+        ++Busy;
         /* A failed admission publishes nothing; wait for room with no lock held, as wait and work admission do. */
         if (Contexts[0]->Device->Adapter != NULL &&
             Contexts[0]->Device->Adapter->KmdTransactionOwnerThread == PsGetCurrentThread())
-            return Status;
+        {
+            Result = Status;
+            goto Done;
+        }
         if (Deadline == 0)
             Deadline = KeQueryInterruptTime() + (ULONGLONG)VIDSCH_CONTEXT_BACKPRESSURE_MS * 10000ULL;
         for (Index = 0; Index < ContextCount; ++Index)
         {
+            T = KeQueryInterruptTime();
             Status = DxgkContextOrderWaitForRoom(Contexts[Index], Deadline);
+            WaitTicks += KeQueryInterruptTime() - T;
             if (!NT_SUCCESS(Status))
-                return Status;
+            {
+                Result = Status;
+                goto Done;
+            }
         }
     }
+Done:
+    if (SyncOperation == DxgkContextSyncOperationSignal2)
+    {
+        LONG Count;
+        {
+            LONG C2 = InterlockedIncrement(&LgAdmitSignalCalls);
+            if ((C2 & 63) == 0)
+            {
+                DbgPrintEx(0, 0, "LG110ADMIT1: n=%ld sync=%I64d mutex=%I64d admit=%I64d us\n",
+                           C2, LgAdmitSync / 640, LgAdmitMutex / 640, LgAdmitAdmit / 640);
+                InterlockedExchange64(&LgAdmitSync, 0);
+                InterlockedExchange64(&LgAdmitMutex, 0);
+                InterlockedExchange64(&LgAdmitAdmit, 0);
+            }
+        }
+        g_LgAdmitOnceTicks += (LONG64)OnceTicks;
+        g_LgAdmitWaitTicks += (LONG64)WaitTicks;
+        g_LgAdmitTotalTicks += (LONG64)(KeQueryInterruptTime() - Start);
+        g_LgAdmitBusy += (LONG)Busy;
+        Count = InterlockedIncrement(&g_LgAdmitCount);
+        if ((Count & 63) == 0)
+        {
+            DbgPrintEx(0, 0, "LG110ADMIT: n=%ld busy=%ld once=%I64d us wait=%I64d us total=%I64d us\n",
+                       Count, (long)g_LgAdmitBusy,
+                       g_LgAdmitOnceTicks / 10 / 64, g_LgAdmitWaitTicks / 10 / 64, g_LgAdmitTotalTicks / 10 / 64);
+            InterlockedExchange(&g_LgAdmitBusy, 0);
+            InterlockedExchange64(&g_LgAdmitOnceTicks, 0);
+            InterlockedExchange64(&g_LgAdmitWaitTicks, 0);
+            InterlockedExchange64(&g_LgAdmitTotalTicks, 0);
+        }
+    }
+    return Result;
 }
 
 NTSTATUS
