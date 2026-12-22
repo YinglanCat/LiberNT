@@ -5,7 +5,6 @@
  */
 
 #include "softgpu.h"
-#include "firmware_timing.h"
 #include "softgpu_2d_core.h"
 #include <loader_framebuffer.h>
 #include <ndk/inbvtypes.h>
@@ -1030,6 +1029,8 @@ SoftGpuPlatformQueryStart(
     ULONG Index;
     NTSTATUS Status;
 
+    UNREFERENCED_PARAMETER(Device);
+
     if (DxgkInterface == NULL || Config == NULL)
         return STATUS_INVALID_PARAMETER;
 
@@ -1138,8 +1139,6 @@ SoftGpuPlatformQueryStart(
     {
         Config->SystemDisplayDirect = TRUE;
         SoftGpuVbeQueryModes(Config);
-        if (Device != NULL)
-            Device->PlatformServicesContext = SoftGpuOpenFirmwareTiming(DxgkInterface);
     }
 
     for (Index = 0; Index < Config->ModeCount; Index++)
@@ -1204,14 +1203,7 @@ SoftGpuPlatformStopScanout(
 {
     PSOFTGPU_ROOT_SHADOW Shadow;
 
-    if (Device == NULL)
-        return STATUS_SUCCESS;
-    if (Device->PlatformServicesContext != NULL)
-    {
-        SoftGpuCloseFirmwareTiming(Device->PlatformServicesContext);
-        Device->PlatformServicesContext = NULL;
-    }
-    if (Device->PlatformContext == NULL)
+    if (Device == NULL || Device->PlatformContext == NULL)
         return STATUS_SUCCESS;
 
     Shadow = Device->PlatformContext;
@@ -1435,16 +1427,6 @@ SoftGpuPlatformQueryScanLine(
     {
         return STATUS_INVALID_PARAMETER;
     }
-
-    if (!ExAcquireRundownProtection(&Device->ScanoutRundown))
-        return STATUS_DEVICE_NOT_READY;
-    if (Device->PlatformServicesContext != NULL)
-    {
-        NTSTATUS Status = SoftGpuQueryFirmwareTiming(Device, GetScanLine);
-        ExReleaseRundownProtection(&Device->ScanoutRundown);
-        return Status;
-    }
-    ExReleaseRundownProtection(&Device->ScanoutRundown);
 
 #if defined(_M_IX86) || defined(_M_AMD64)
     if (InterlockedCompareExchange(

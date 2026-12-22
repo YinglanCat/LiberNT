@@ -1,7 +1,6 @@
 
 add_subdirectory(d3d8thk)
 add_subdirectory(d3dumdrt)
-add_subdirectory(lg110)
 if((ARCH STREQUAL "arm64" OR ARCH STREQUAL "arm") AND RPI3_SUPPORT)
     add_subdirectory(rpi3vc4um)
 endif()
