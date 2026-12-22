@@ -1887,6 +1887,9 @@ typedef struct _BUS_HANDLER
 /* The ELF import slot holds the address of the imported table. */
 extern PVOID __imp_HalPrivateDispatchTable;
 #define HalPrivateDispatchTable (*(HAL_PRIVATE_DISPATCH *)(void *)__imp_HalPrivateDispatchTable)
+#elif defined(_LOONGARCH64_) && defined(_NTHAL_)
+/* The HAL defines the table, and NTSYSAPI would mark it dllimport here. */
+extern HAL_PRIVATE_DISPATCH HalPrivateDispatchTable;
 #else
 extern NTSYSAPI HAL_PRIVATE_DISPATCH HalPrivateDispatchTable;
 #endif

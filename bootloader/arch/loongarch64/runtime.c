@@ -45,6 +45,12 @@ FwArchDebugPutChar(
     return FALSE;
 }
 
+BOOLEAN
+FwArchHasDirectSerial(VOID)
+{
+    return FALSE;
+}
+
 DECLSPEC_NORETURN
 VOID
 FrLdrBugCheckWithMessage(

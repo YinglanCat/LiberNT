@@ -37,8 +37,6 @@ typedef struct _HALP_LA64_PLATFORM_EXTENSION
     PDEVICE_OBJECT Children[HALP_LA64_PLATFORM_MAX_CHILDREN];
 } HALP_LA64_PLATFORM_EXTENSION;
 
-static PDRIVER_OBJECT HalpLa64PlatformDriver;
-
 static
 NTSTATUS
 HalpLa64CopyId(
@@ -542,7 +540,6 @@ HalpLa64PlatformDriverEntry(
     NTSTATUS Status;
 
     UNREFERENCED_PARAMETER(RegistryPath);
-    HalpLa64PlatformDriver = DriverObject;
     DriverObject->DriverExtension->AddDevice = HalpLa64PlatformAddDevice;
     DriverObject->MajorFunction[IRP_MJ_PNP] = HalpLa64PlatformPnp;
     DriverObject->MajorFunction[IRP_MJ_POWER] = HalpLa64PlatformPower;
