@@ -718,6 +718,26 @@ def run_missing_record_case():
         check(not os.path.exists(pe_path), 'elf2pe wrote a PE with no import directory')
 
 
+def run_forward_only_case():
+    tool = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'elf2pe.py')
+    with tempfile.TemporaryDirectory() as directory:
+        elf_path = os.path.join(directory, 'forward.elf')
+        pe_path = os.path.join(directory, 'forward.dll')
+        def_path = os.path.join(directory, 'forward.def')
+        elf = bytearray(build_export_elf())
+        table, = struct.unpack_from('<Q', elf, 40)
+        for index in (1, 2):
+            struct.pack_into('<Q', elf, table + 64 * index + 8, 0)
+        open(elf_path, 'wb').write(elf)
+        open(def_path, 'w').write('NAME forward.dll\nEXPORTS\n Wait=ntdll.WaitForSingleObject @1\n')
+        subprocess.run([sys.executable, tool, elf_path, pe_path, '--dll', '--exports', def_path], check=True)
+        image = load_pe(pe_path)
+        check(image['entry'] == 0 and list(image['sections']) == ['.edata'], 'unexpected forwarding DLL layout')
+        rva = parse_exports(image)['functions'][0]
+        offset = section_offset(image, rva)
+        check(image['data'][offset:].startswith(b'ntdll.WaitForSingleObject\0'), 'wrong target')
+
+
 def main():
     run_case(258, 0x6264)
     run_case(62, 0x8664, extra_relocations=[(DATA_ADDRESS + 8, R_X86_64_PC32, 0)], ignored=1)
@@ -725,6 +745,7 @@ def main():
     run_import_case()
     run_missing_record_case()
     run_export_case()
+    run_forward_only_case()
     run_missing_symbol_case()
     run_export_allowlist_case()
     print('elf2pe selftest: OK')

@@ -34,6 +34,12 @@ static HRESULT WINAPI
 dummy_DrawThemeBackground(HTHEME hTheme, HDC hdc, int iPartId, int iStateId,
     const RECT *prc, const RECT *prcClip);
 
+static HRESULT WINAPI
+dummy_GetThemeColor(HTHEME hTheme, int iPartId, int iStateId, int iPropId, COLORREF *color)
+{
+    return E_NOTIMPL;
+}
+
 static BOOL WINAPI
 dummy_IsAppThemed(void);
 
@@ -50,6 +56,7 @@ dummy_DrawThemeParentBackground(HWND hWnd, HDC hdc, RECT *prc);
 type_OpenThemeData       calc_OpenThemeData       = dummy_OpenThemeData;
 type_CloseThemeData      calc_CloseThemeData      = dummy_CloseThemeData;
 type_DrawThemeBackground calc_DrawThemeBackground = dummy_DrawThemeBackground;
+type_GetThemeColor       calc_GetThemeColor       = dummy_GetThemeColor;
 type_IsAppThemed         calc_IsAppThemed         = dummy_IsAppThemed;
 type_IsThemeActive       calc_IsThemeActive       = dummy_IsThemeActive;
 type_IsThemeBackgroundPartiallyTransparent calc_IsThemeBackgroundPartiallyTransparent = \
@@ -111,6 +118,7 @@ void Theme_Start(HINSTANCE hInstance)
     GET_CB(OpenThemeData)
     GET_CB(CloseThemeData)
     GET_CB(DrawThemeBackground)
+    GET_CB(GetThemeColor)
     GET_CB(IsAppThemed)
     GET_CB(IsThemeActive)
     GET_CB(IsThemeBackgroundPartiallyTransparent)

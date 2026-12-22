@@ -71,6 +71,7 @@ typedef struct _KDP_CRASH_DUMP_STATE
     PRETRIEVAL_POINTERS_BUFFER RetrievalPointers;
     ROS_STORAGE_DUMP_INTERFACE Storage;
     LARGE_INTEGER PartitionOffset;
+    ULONG64 FileAreaOffset;
     LARGE_INTEGER Capacity;
     ULONG ClusterSize;
     /* Cursor into Extents, so a forward walk of the file never rescans. */
@@ -330,7 +331,8 @@ static NTSTATUS KdpTranslateDumpOffset(_In_ ULONG64 FileOffset, _In_ ULONG Lengt
             KdpCrashDumpState.ExtentStartVcn = RunStartVcn;
 
             Lcn += Vcn - RunStartVcn;
-            *DiskByteOffset = KdpCrashDumpState.PartitionOffset.QuadPart + (ULONG64)Lcn * KdpCrashDumpState.ClusterSize + OffsetInCluster;
+            *DiskByteOffset = KdpCrashDumpState.PartitionOffset.QuadPart + KdpCrashDumpState.FileAreaOffset +
+                              (ULONG64)Lcn * KdpCrashDumpState.ClusterSize + OffsetInCluster;
             RemainingInRun = (RunEndVcn - Vcn) * KdpCrashDumpState.ClusterSize - OffsetInCluster;
             *ContiguousLength = (ULONG)min((ULONG64)Length, RemainingInRun);
             return STATUS_SUCCESS;
@@ -504,6 +506,7 @@ static VOID KdpCleanupCrashDumpTarget(VOID)
     KdpCrashDumpState.RetrievalPointers = NULL;
     RtlZeroMemory(&KdpCrashDumpState.Storage, sizeof(KdpCrashDumpState.Storage));
     KdpCrashDumpState.PartitionOffset.QuadPart = 0;
+    KdpCrashDumpState.FileAreaOffset = 0;
     KdpCrashDumpState.Capacity.QuadPart = 0;
     KdpCrashDumpState.ClusterSize = 0;
     KdpCrashDumpState.ExtentIndex = 0;
@@ -591,14 +594,14 @@ static NTSTATUS KdpAllocateCrashDumpCoreResources(VOID)
             return STATUS_INVALID_DEVICE_STATE;
 
         BitmapBits = (ULONG)(MmHighestPhysicalPage + 1);
-        BitmapBytes = ALIGN_UP_BY(BitmapBits, 32) / 8;
+        BitmapBytes = (ULONG)(ALIGN_UP_BY(BitmapBits, 32) / 8);
 
         KdpCrashDumpState.PageBitmapBuffer = ExAllocatePoolWithTag(NonPagedPool, BitmapBytes, TAG_CRASH_DUMP);
         if (KdpCrashDumpState.PageBitmapBuffer == NULL)
             return STATUS_INSUFFICIENT_RESOURCES;
         RtlInitializeBitMap(&KdpCrashDumpState.PageBitmap, KdpCrashDumpState.PageBitmapBuffer, BitmapBits);
 
-        KdpCrashDumpState.SummarySize = ALIGN_UP_BY(FIELD_OFFSET(SUMMARY_DUMP64, Buffer) + BitmapBytes, PAGE_SIZE);
+        KdpCrashDumpState.SummarySize = (ULONG)ALIGN_UP_BY(FIELD_OFFSET(SUMMARY_DUMP64, Buffer) + BitmapBytes, PAGE_SIZE);
         KdpCrashDumpState.Summary = ExAllocatePoolWithTag(NonPagedPool, KdpCrashDumpState.SummarySize, TAG_CRASH_DUMP);
         if (KdpCrashDumpState.Summary == NULL)
             return STATUS_INSUFFICIENT_RESOURCES;
@@ -667,13 +670,10 @@ BOOLEAN NTAPI KdpInitializeCrashDumpCore(_In_opt_ PLOADER_PARAMETER_BLOCK Loader
 BOOLEAN NTAPI KdpInitializeCrashDump(_In_ HANDLE DumpFileHandle)
 {
     OBJECT_ATTRIBUTES ObjectAttributes;
-    FILE_FS_SIZE_INFORMATION SizeInfo;
+    IOP_FILE_STORAGE_LAYOUT Layout;
     FILE_STANDARD_INFORMATION StandardInfo;
     FILE_VALID_DATA_LENGTH_INFORMATION ValidDataLength;
-    PARTITION_INFORMATION_EX PartitionInfo;
-    STARTING_VCN_INPUT_BUFFER StartingVcn;
     PDEVICE_OBJECT StorageDevice;
-    PVPB Vpb;
     IO_STATUS_BLOCK IoStatus;
     NTSTATUS Status;
     PAGED_CODE();
@@ -708,40 +708,30 @@ BOOLEAN NTAPI KdpInitializeCrashDump(_In_ HANDLE DumpFileHandle)
     if (!NT_SUCCESS(Status))
         goto Failure;
 
-    KdpCrashDumpInitializationStage = "querying the dump target volume";
-    Status = ZwQueryVolumeInformationFile(KdpCrashDumpState.DumpHandle, &IoStatus, &SizeInfo, sizeof(SizeInfo), FileFsSizeInformation);
+    KdpCrashDumpInitializationStage = "querying the dump target volume layout";
+    Status = IopQueryFileStorageLayout(KdpCrashDumpState.FileObject, &Layout);
     if (!NT_SUCCESS(Status))
         goto Failure;
 
-    KdpCrashDumpState.ClusterSize = SizeInfo.BytesPerSector * SizeInfo.SectorsPerAllocationUnit;
-    Vpb = KdpCrashDumpState.FileObject->Vpb;
-    if ((Vpb == NULL) && (KdpCrashDumpState.FileObject->DeviceObject != NULL))
-    {
-        Vpb = KdpCrashDumpState.FileObject->DeviceObject->Vpb;
-    }
-
-    if ((KdpCrashDumpState.ClusterSize == 0) || (Vpb == NULL) || (Vpb->RealDevice == NULL))
-    {
-        Status = STATUS_INVALID_DEVICE_STATE;
-        goto Failure;
-    }
-
-    StorageDevice = Vpb->RealDevice;
-    RtlZeroMemory(&PartitionInfo, sizeof(PartitionInfo));
-    KdpCrashDumpInitializationStage = "querying the partition";
-    Status = KdpSendDeviceIoControl(StorageDevice, IOCTL_DISK_GET_PARTITION_INFO_EX, NULL, 0, &PartitionInfo, sizeof(PartitionInfo));
-    if (!NT_SUCCESS(Status))
-        goto Failure;
-    KdpCrashDumpState.PartitionOffset = PartitionInfo.StartingOffset;
-
+    StorageDevice = Layout.Device;
+    KdpCrashDumpState.PartitionOffset = Layout.PartitionOffset;
+    KdpCrashDumpState.FileAreaOffset = Layout.FileAreaOffset;
+    KdpCrashDumpState.ClusterSize = Layout.ClusterSize;
     RtlZeroMemory(&KdpCrashDumpState.Storage, sizeof(KdpCrashDumpState.Storage));
-    KdpCrashDumpState.Storage.BytesPerSector = SizeInfo.BytesPerSector;
+    KdpCrashDumpState.Storage.BytesPerSector = Layout.BytesPerSector;
     KdpCrashDumpInitializationStage = "querying the storage dump interface";
     Status = KdpSendDeviceIoControl(StorageDevice, IOCTL_REACTOS_STORAGE_GET_DUMP_INTERFACE, &KdpCrashDumpState.Storage, sizeof(KdpCrashDumpState.Storage), &KdpCrashDumpState.Storage, sizeof(KdpCrashDumpState.Storage));
     if (!NT_SUCCESS(Status))
         goto Failure;
 
-    if ((KdpCrashDumpState.Storage.Version != ROS_STORAGE_DUMP_INTERFACE_VERSION) || (KdpCrashDumpState.Storage.Size < sizeof(KdpCrashDumpState.Storage)) || (KdpCrashDumpState.Storage.Context == NULL) || (KdpCrashDumpState.Storage.BytesPerSector == 0) || (KdpCrashDumpState.Storage.MaximumTransferLength == 0) || (KdpCrashDumpState.Storage.Prepare == NULL) || (KdpCrashDumpState.Storage.WriteRoutine == NULL) || (KdpCrashDumpState.Storage.Flush == NULL) || ((KdpCrashDumpState.ClusterSize % KdpCrashDumpState.Storage.BytesPerSector) != 0))
+    if (KdpCrashDumpState.Storage.Version != ROS_STORAGE_DUMP_INTERFACE_VERSION ||
+        KdpCrashDumpState.Storage.Size < sizeof(KdpCrashDumpState.Storage) ||
+        KdpCrashDumpState.Storage.Context == NULL ||
+        KdpCrashDumpState.Storage.BytesPerSector != Layout.BytesPerSector ||
+        KdpCrashDumpState.Storage.MaximumTransferLength < Layout.BytesPerSector ||
+        KdpCrashDumpState.Storage.MaximumTransferLength % Layout.BytesPerSector != 0 ||
+        KdpCrashDumpState.Storage.Prepare == NULL || KdpCrashDumpState.Storage.WriteRoutine == NULL ||
+        KdpCrashDumpState.Storage.Flush == NULL)
     {
         Status = STATUS_REVISION_MISMATCH;
         goto Failure;
@@ -760,27 +750,22 @@ BOOLEAN NTAPI KdpInitializeCrashDump(_In_ HANDLE DumpFileHandle)
         goto Failure;
     }
 
-    StartingVcn.StartingVcn.QuadPart = 0;
-    ZwClearEvent(KdpCrashDumpState.IoEventHandle);
     KdpCrashDumpInitializationStage = "querying dump target retrieval pointers";
-    Status = ZwFsControlFile(KdpCrashDumpState.DumpHandle, KdpCrashDumpState.IoEventHandle, NULL, NULL, &IoStatus, FSCTL_GET_RETRIEVAL_POINTERS, &StartingVcn, sizeof(StartingVcn), KdpCrashDumpState.RetrievalPointers, KDP_DUMP_EXTENT_BUFFER_SIZE);
-    if (Status == STATUS_PENDING)
-    {
-        Status = ZwWaitForSingleObject(KdpCrashDumpState.IoEventHandle, FALSE, NULL);
-        if (NT_SUCCESS(Status))
-            Status = IoStatus.Status;
-    }
+    Status = IopQueryFileExtents(KdpCrashDumpState.DumpHandle, KdpCrashDumpState.IoEventHandle,
+                                 &Layout, StandardInfo.EndOfFile.QuadPart, KdpCrashDumpState.RetrievalPointers,
+                                 KDP_DUMP_EXTENT_BUFFER_SIZE);
     if (!NT_SUCCESS(Status))
         goto Failure;
 
-    if ((KdpCrashDumpState.RetrievalPointers->ExtentCount == 0) || (KdpCrashDumpState.RetrievalPointers->StartingVcn.QuadPart != 0))
-    {
-        Status = STATUS_FILE_CORRUPT_ERROR;
-        goto Failure;
-    }
-
-    DPRINT1("KD: Crash dump storage: partition %I64u, cluster %lu, sector %lu, extents %lu\n", KdpCrashDumpState.PartitionOffset.QuadPart, KdpCrashDumpState.ClusterSize, KdpCrashDumpState.Storage.BytesPerSector, KdpCrashDumpState.RetrievalPointers->ExtentCount);
-    DPRINT1("KD: Crash dump first extent: VCN %I64d to %I64d, LCN %I64d, disk byte %I64u\n", KdpCrashDumpState.RetrievalPointers->StartingVcn.QuadPart, KdpCrashDumpState.RetrievalPointers->Extents[0].NextVcn.QuadPart, KdpCrashDumpState.RetrievalPointers->Extents[0].Lcn.QuadPart, KdpCrashDumpState.PartitionOffset.QuadPart + KdpCrashDumpState.RetrievalPointers->Extents[0].Lcn.QuadPart * KdpCrashDumpState.ClusterSize);
+    DPRINT1("KD: Crash dump storage: partition %I64u, file area %I64u, cluster %lu, sector %lu, extents %lu\n",
+            Layout.PartitionOffset.QuadPart, Layout.FileAreaOffset, Layout.ClusterSize, Layout.BytesPerSector,
+            KdpCrashDumpState.RetrievalPointers->ExtentCount);
+    DPRINT1("KD: Crash dump first extent: VCN %I64d to %I64d, LCN %I64d, disk byte %I64u\n",
+            KdpCrashDumpState.RetrievalPointers->StartingVcn.QuadPart,
+            KdpCrashDumpState.RetrievalPointers->Extents[0].NextVcn.QuadPart,
+            KdpCrashDumpState.RetrievalPointers->Extents[0].Lcn.QuadPart,
+            Layout.PartitionOffset.QuadPart + Layout.FileAreaOffset +
+            KdpCrashDumpState.RetrievalPointers->Extents[0].Lcn.QuadPart * Layout.ClusterSize);
 
     ValidDataLength.ValidDataLength = StandardInfo.EndOfFile;
     Status = ZwSetInformationFile(KdpCrashDumpState.DumpHandle, &IoStatus, &ValidDataLength, sizeof(ValidDataLength), FileValidDataLengthInformation);
@@ -994,7 +979,7 @@ static NTSTATUS KdpCopyRawRangeToFile(_In_ HANDLE RawHandle, _Inout_updates_byte
     while (Remaining != 0)
     {
         WriteLength = (ULONG)min(Remaining, (ULONG64)BufferSize);
-        ReadLength = ALIGN_UP_BY(WriteLength, BytesPerSector);
+        ReadLength = (ULONG)ALIGN_UP_BY(WriteLength, BytesPerSector);
         Status = ZwReadFile(RawHandle, NULL, NULL, NULL, &IoStatus, Buffer, ReadLength, &RawOffset, NULL);
         if (!NT_SUCCESS(Status))
             goto Exit;
@@ -1427,7 +1412,7 @@ static NTSTATUS KdpWriteCrashLog(VOID)
         return STATUS_NOT_FOUND;
 
     TransferLimit = min(PAGE_SIZE, KdpCrashDumpState.Storage.MaximumTransferLength);
-    TransferLimit = ALIGN_DOWN_BY(TransferLimit, KdpCrashDumpState.Storage.BytesPerSector);
+    TransferLimit = (ULONG)ALIGN_DOWN_BY(TransferLimit, KdpCrashDumpState.Storage.BytesPerSector);
     if (TransferLimit == 0)
         return STATUS_INVALID_DEVICE_STATE;
 
@@ -1437,7 +1422,7 @@ static NTSTATUS KdpWriteCrashLog(VOID)
     while (Remaining != 0)
     {
         CopyLength = min(Remaining, TransferLimit);
-        TransferLength = ALIGN_UP_BY(CopyLength, KdpCrashDumpState.Storage.BytesPerSector);
+        TransferLength = (ULONG)ALIGN_UP_BY(CopyLength, KdpCrashDumpState.Storage.BytesPerSector);
         RtlZeroMemory(KdpCrashDumpState.CrashLogIoBuffer, TransferLength);
         RtlCopyMemory(KdpCrashDumpState.CrashLogIoBuffer, Source + BufferOffset, CopyLength);
         PhysicalAddress = MmGetPhysicalAddress(KdpCrashDumpState.CrashLogIoBuffer);
@@ -2000,7 +1985,7 @@ NTSTATUS NTAPI KdpWriteLiveKernelDump(_In_ PSYSDBG_LIVEDUMP_CONTROL Control, _In
     /* Live dumps carry only the in-use pages: kernel-space ones by default,
      * user-space ones as well when the caller asked for them */
     BitmapBits = (ULONG)(MmHighestPhysicalPage + 1);
-    BitmapBytes = ALIGN_UP_BY(BitmapBits, 32) / 8;
+    BitmapBytes = (ULONG)(ALIGN_UP_BY(BitmapBits, 32) / 8);
     Operation = "allocating the dump page bitmap";
     BitmapBuffer = ExAllocatePoolWithTag(NonPagedPool, BitmapBytes, TAG_LIVE_DUMP);
     if (!BitmapBuffer)
@@ -2010,7 +1995,7 @@ NTSTATUS NTAPI KdpWriteLiveKernelDump(_In_ PSYSDBG_LIVEDUMP_CONTROL Control, _In
     }
     RtlInitializeBitMap(&Bitmap, BitmapBuffer, BitmapBits);
 
-    SummarySize = ALIGN_UP_BY(FIELD_OFFSET(SUMMARY_DUMP64, Buffer) + BitmapBytes, PAGE_SIZE);
+    SummarySize = (ULONG)ALIGN_UP_BY(FIELD_OFFSET(SUMMARY_DUMP64, Buffer) + BitmapBytes, PAGE_SIZE);
     Operation = "allocating the summary dump header";
     Summary = ExAllocatePoolWithTag(NonPagedPool, SummarySize, TAG_LIVE_DUMP);
     WriteBuffer = ExAllocatePoolWithTag(NonPagedPool, KDP_LIVE_DUMP_WRITE_SIZE, TAG_LIVE_DUMP);

@@ -195,6 +195,7 @@ GpuVaCreateBinding(
     _In_ PDXGKRNL_ADAPTER Adapter,
     _In_ PDXGKRNL_PROCESS Process,
     _In_ D3DKMT_HANDLE Handle,
+    _In_ BOOLEAN Write,
     _Out_ PDXGKRNL_GPUVA_BINDING *OutBinding)
 {
     PDXGKRNL_GPUVA_BINDING Binding;
@@ -205,7 +206,7 @@ GpuVaCreateBinding(
     if (OutBinding == NULL)
         return STATUS_INVALID_PARAMETER;
     *OutBinding = NULL;
-    Status = DxgkVidMmAcquireGpuVaBindingReferences((HANDLE)(ULONG_PTR)Handle, Adapter, Process, &LogicalAllocation, &BackingAllocation);
+    Status = DxgkVidMmAcquireGpuVaBindingReferences((HANDLE)(ULONG_PTR)Handle, Adapter, Process, Write, &LogicalAllocation, &BackingAllocation);
     if (!NT_SUCCESS(Status))
         return Status;
     Binding = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Binding), TAG_DXGK_GPUVA);
@@ -1242,7 +1243,7 @@ GpuVaApplyMapOperation(
             return STATUS_QUOTA_EXCEEDED;
         if (AllocationHandle == 0 || AllocationOffset > MAXULONGLONG - AllocationSize)
             return STATUS_INVALID_PARAMETER;
-        Status = GpuVaCreateBinding(Adapter, Process, AllocationHandle, &Binding);
+        Status = GpuVaCreateBinding(Adapter, Process, AllocationHandle, Protection.Write != 0, &Binding);
         if (!NT_SUCCESS(Status))
             return Status;
         if (AllocationOffset > Binding->BackingAllocation->Size || AllocationSize > Binding->BackingAllocation->Size - AllocationOffset)
@@ -5165,7 +5166,7 @@ DxgkGpuVaMap(
 
     if (Allocation != NULL)
     {
-        Status = GpuVaCreateBinding(Adapter, Process, hAllocation, &Binding);
+        Status = GpuVaCreateBinding(Adapter, Process, hAllocation, Protection.Write != 0, &Binding);
         if (!NT_SUCCESS(Status))
             return Status;
         if (Binding->BackingAllocation != Allocation)

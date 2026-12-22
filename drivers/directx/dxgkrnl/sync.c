@@ -1270,6 +1270,39 @@ DxgkCbSignalEvent(
 }
 #endif
 
+static PVOID
+DxgkpSyncAllocateValuePage(
+    _In_ PDXGKRNL_SYNC_OBJECT Owner)
+{
+    PHYSICAL_ADDRESS Zero = {0};
+    PHYSICAL_ADDRESS Highest;
+    PVOID Page;
+
+    PAGED_CODE();
+    ASSERT(Owner->BackingSyncObject == NULL);
+    if (!Owner->MonitoredPageDmaLimited)
+        return ExAllocatePoolWithTag(NonPagedPool, PAGE_SIZE, TAG_DXGK_SYNC);
+
+    Highest = DxgkpSyncAdapterOf(Owner)->HighestAcceptableAddress;
+    Page = MmAllocateContiguousMemorySpecifyCache(PAGE_SIZE, Zero, Highest, Zero, MmCached);
+    ASSERT(Page == NULL || BYTE_OFFSET(Page) == 0);
+    ASSERT(Page == NULL || (ULONGLONG)MmGetPhysicalAddress(Page).QuadPart + PAGE_SIZE - 1 <= (ULONGLONG)Highest.QuadPart);
+    return Page;
+}
+
+static VOID
+DxgkpSyncFreeValuePage(
+    _In_ PDXGKRNL_SYNC_OBJECT Owner,
+    _In_ PVOID Page)
+{
+    ASSERT(Owner->BackingSyncObject == NULL);
+    ASSERT(Page != NULL);
+    if (Owner->MonitoredPageDmaLimited)
+        MmFreeContiguousMemorySpecifyCache(Page, PAGE_SIZE, MmCached);
+    else
+        ExFreePoolWithTag(Page, TAG_DXGK_SYNC);
+}
+
 /*
  * Release a monitored fence's CPU-mapped value page.  The user mapping was
  * made in the creating process; unmapping must run in that context, so
@@ -1347,7 +1380,7 @@ DxgkpSyncReleaseMonitoredPage(
     if (SyncObj->MonitoredValueKernelVa != NULL)
     {
         if (!QuarantineKernelPage && InterlockedCompareExchange(&SyncObj->MonitoredPageQuarantined, 0, 0) == 0)
-            ExFreePoolWithTag(SyncObj->MonitoredValueKernelVa, TAG_DXGK_SYNC);
+            DxgkpSyncFreeValuePage(SyncObj, SyncObj->MonitoredValueKernelVa);
         SyncObj->MonitoredValueKernelVa = NULL;
     }
 
@@ -1555,7 +1588,7 @@ DxgkpSyncAttachCorePage(
     {
         return STATUS_INVALID_PARAMETER;
     }
-    Page = ExAllocatePoolWithTag(NonPagedPool, PAGE_SIZE, TAG_DXGK_SYNC);
+    Page = DxgkpSyncAllocateValuePage(Core);
     if (Page == NULL)
         return STATUS_INSUFFICIENT_RESOURCES;
     RtlZeroMemory(Page, PAGE_SIZE);
@@ -1564,7 +1597,7 @@ DxgkpSyncAttachCorePage(
     if (InterlockedCompareExchange(&View->Destroying, 0, 0) != 0 || InterlockedCompareExchange(&View->Device->Destroying, 0, 0) != 0)
     {
         ExReleaseFastMutex(&View->Device->DeviceMutex);
-        ExFreePoolWithTag(Page, TAG_DXGK_SYNC);
+        DxgkpSyncFreeValuePage(Core, Page);
         return STATUS_DELETE_PENDING;
     }
     if ((InterlockedCompareExchange(&Core->TdrAffected, 0, 0) != 0 || InterlockedCompareExchange(&View->Device->ExecutionState, 0, 0) != D3DKMT_DEVICEEXECUTION_ACTIVE) && !Flags.NoSignal && !Flags.NoSignalMaxValueOnTdr)
@@ -1575,7 +1608,7 @@ DxgkpSyncAttachCorePage(
     if (InterlockedCompareExchangePointer(&Core->MonitoredValueKernelVa, Page, NULL) != NULL)
     {
         ExReleaseFastMutex(&View->Device->DeviceMutex);
-        ExFreePoolWithTag(Page, TAG_DXGK_SYNC);
+        DxgkpSyncFreeValuePage(Core, Page);
         return STATUS_INVALID_PARAMETER;
     }
     ExReleaseFastMutex(&View->Device->DeviceMutex);
@@ -1634,9 +1667,7 @@ DxgkSyncObjectAttachMonitoredPage(
         return STATUS_INVALID_PARAMETER;
     }
 
-    /* Pool allocations of PAGE_SIZE are page-aligned. */
-    SyncObj->MonitoredValueKernelVa =
-        ExAllocatePoolWithTag(NonPagedPool, PAGE_SIZE, TAG_DXGK_SYNC);
+    SyncObj->MonitoredValueKernelVa = DxgkpSyncAllocateValuePage(SyncObj);
     if (SyncObj->MonitoredValueKernelVa == NULL)
     {
         Status = STATUS_INSUFFICIENT_RESOURCES;
@@ -1952,6 +1983,9 @@ DxgkpCreateSynchronizationObjectInternal(
     SyncObj->Info.Type = Info->Type;
     SyncObj->PublicType = Info->Type;
     SyncObj->Flags = Info->Flags;
+    SyncObj->MonitoredPageDmaLimited = !Info->Flags.NoGPUAccess && Adapter->GpuMmuCapsValid &&
+                                       Adapter->HighestAcceptableAddress.QuadPart != 0 &&
+                                       Adapter->HighestAcceptableAddress.QuadPart != -1;
     SyncObj->RefCount = 1;
 #if (REACTOS_WDDM_TARGET_LEVEL >= 2200)
     ExInitializeRundownProtection(

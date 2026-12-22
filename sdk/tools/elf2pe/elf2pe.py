@@ -841,7 +841,8 @@ def build_image(elf, subsystem, image_base, dll, exports=None, export_allowlist=
                 versions=(0, 0, 0, 0, 0, 0), resources=None, delayed=()):
     machine_name, machine = ELF_MACHINES[elf.machine]
     regions = collect_regions(elf)
-    if not regions:
+    if not regions and not (dll and not elf.entry and exports and exports.entries and
+                            all('.' in entry.target for entry in exports.entries)):
         raise ValueError('the image has no allocatable section')
 
     imports = collect_imports(elf)
@@ -860,7 +861,7 @@ def build_image(elf, subsystem, image_base, dll, exports=None, export_allowlist=
     header_size = align_up(0x40 + 4 + 20 + OPTIONAL_HEADER_SIZE +
                            40 * (len(regions) + 1 + (1 if imports else 0) +
                                  (1 if has_exports else 0) + bool(resources)), FILE_ALIGNMENT)
-    first = min(region.start for region in regions)
+    first = min((region.start for region in regions), default=header_size)
     shift = align_up(header_size - first, SECTION_ALIGNMENT) if first < header_size else 0
 
     relocations = collect_relocations(elf)
@@ -930,8 +931,8 @@ def build_image(elf, subsystem, image_base, dll, exports=None, export_allowlist=
                   ', '.join(unused) + ', which the image now defines; remove them '
                   'from the allow-list', file=sys.stderr)
         if kept.entries:
-            address = align_up(sections[-1].address + sections[-1].virtual_size,
-                               SECTION_ALIGNMENT)
+            end = sections[-1].address + sections[-1].virtual_size if sections else header_size
+            address = align_up(end, SECTION_ALIGNMENT)
             edata = build_export_directory(kept, addresses, address)
             sections.append(OutputSection('.edata', address, len(edata), edata,
                                           SCN_MEM_READ | SCN_CNT_INITIALIZED_DATA,

@@ -1264,25 +1264,22 @@ static LRESULT CALLBACK SubclassButtonProc(HWND hWnd, WPARAM wp, LPARAM lp)
     {
         HTHEME hTheme = NULL;
         LPBTNINFO lpBtnInfo;
+        COLORREF textColor = CLR_INVALID;
 
         if (calc_IsAppThemed() && calc_IsThemeActive())
             hTheme = calc_OpenThemeData(hWnd, L"Button");
 
         if (hTheme)
         {
-            int iState = 0;
-
-            if ((dis->itemState & ODS_DISABLED))
-                iState |= PBS_DISABLED;
-            if ((dis->itemState & ODS_SELECTED))
-                iState |= PBS_PRESSED;
+            int iState = PBS_NORMAL;
 
             lpBtnInfo = (LPBTNINFO)GetWindowLongPtr(dis->hwndItem, GWLP_USERDATA);
-            if (lpBtnInfo != NULL)
-            {
-                if (lpBtnInfo->bHover)
-                    iState |= PBS_HOT;
-            }
+            if (dis->itemState & ODS_DISABLED)
+                iState = PBS_DISABLED;
+            else if (dis->itemState & ODS_SELECTED)
+                iState = PBS_PRESSED;
+            else if (lpBtnInfo && lpBtnInfo->bHover)
+                iState = PBS_HOT;
 
             if (calc_IsThemeBackgroundPartiallyTransparent(hTheme, BP_PUSHBUTTON, iState))
             {
@@ -1292,6 +1289,8 @@ static LRESULT CALLBACK SubclassButtonProc(HWND hWnd, WPARAM wp, LPARAM lp)
             // Draw the frame around the control
             calc_DrawThemeBackground(hTheme, dis->hDC, BP_PUSHBUTTON, iState, &dis->rcItem, NULL);
 
+            if (FAILED(calc_GetThemeColor(hTheme, BP_PUSHBUTTON, iState, TMT_TEXTCOLOR, &textColor)))
+                textColor = GetSysColor(COLOR_BTNTEXT);
             calc_CloseThemeData(hTheme);
         } else {
             /* default state: unpushed */
@@ -1310,9 +1309,11 @@ static LRESULT CALLBACK SubclassButtonProc(HWND hWnd, WPARAM wp, LPARAM lp)
          * little exception: 1/x has different color
          * in standard and scientific modes
          */
-        if ((calc.layout == CALC_LAYOUT_STANDARD ||
-             calc.layout == CALC_LAYOUT_CONVERSION) &&
-            IDC_BUTTON_RX == dis->CtlID) {
+        if (textColor != CLR_INVALID)
+            SetTextColor(dis->hDC, textColor);
+        else if ((calc.layout == CALC_LAYOUT_STANDARD ||
+                  calc.layout == CALC_LAYOUT_CONVERSION) &&
+                 IDC_BUTTON_RX == dis->CtlID) {
             SetTextColor(dis->hDC, CALC_CLR_BLUE);
         } else
         for (dx=0; dx<SIZEOF(key2code); dx++) {
