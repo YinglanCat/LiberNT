@@ -2361,6 +2361,21 @@ static BOOLEAN DxgkpDeviceExecutionActive(_In_opt_ PDXGKRNL_DEVICE Device)
     return Device != NULL && InterlockedCompareExchange(&Device->ExecutionState, 0, 0) == D3DKMT_DEVICEEXECUTION_ACTIVE;
 }
 
+/* A device in error accepts work and drops it; only a stopped or closing one refuses it. */
+static NTSTATUS
+DxgkpLostDeviceSubmitStatus(
+    _In_ PDXGKRNL_DEVICE Device)
+{
+    ASSERT(Device != NULL);
+    if (DxgkpDeviceExecutionActive(Device) ||
+        !DxgkDeviceMemoryAvailable(Device) ||
+        InterlockedCompareExchange(&Device->Destroying, 0, 0) != 0)
+    {
+        return STATUS_DEVICE_REMOVED;
+    }
+    return STATUS_SUCCESS;
+}
+
 static VOID
 DxgkpMarkDeviceAsError(
     _In_ PDXGKRNL_DEVICE Device,
@@ -6649,7 +6664,7 @@ DxgkpBeginSynchronizedLock(
         {
             if (!DxgkBeginKmdTransactionPastMonitorPower(Adapter))
                 return STATUS_DELETE_PENDING;
-            if (!DxgkpDeviceExecutionActive(Device))
+            if (!DxgkDeviceMemoryAvailable(Device))
             {
                 DxgkEndKmdTransaction(Adapter);
                 return STATUS_DEVICE_REMOVED;
@@ -6675,7 +6690,7 @@ DxgkpBeginSynchronizedLock(
 
         if (!DxgkBeginKmdTransactionPastMonitorPower(Adapter))
             return STATUS_DELETE_PENDING;
-        if (!DxgkpDeviceExecutionActive(Device))
+        if (!DxgkDeviceMemoryAvailable(Device))
         {
             DxgkEndKmdTransaction(Adapter);
             return STATUS_DEVICE_REMOVED;
@@ -6752,7 +6767,7 @@ DxgkLock(
         DXGKRNL_WARN("DxgkLock: invalid device 0x%X\n", pLock->hDevice);
         return STATUS_INVALID_PARAMETER;
     }
-    if (!DxgkpDeviceExecutionActive(LockDevice))
+    if (!DxgkDeviceMemoryAvailable(LockDevice))
     {
         DxgkDereferenceDevice(LockDevice);
         return STATUS_DEVICE_REMOVED;
@@ -7883,7 +7898,7 @@ DxgkQueryAllocationResidencyWithAccessMode(
     Status = DxgkpValidateDeviceHandleForIoctl(pData->hDevice, &Adapter, &Device);
     if (!NT_SUCCESS(Status))
         return Status;
-    if (!DxgkpDeviceExecutionActive(Device))
+    if (!DxgkDeviceMemoryAvailable(Device))
     {
         Status = STATUS_DEVICE_REMOVED;
         goto Cleanup;
@@ -8749,7 +8764,7 @@ DxgkSetAllocationPriorityWithAccessMode(
     Status = DxgkpValidateDeviceHandleForIoctl(pData->hDevice, &Adapter, &Device);
     if (!NT_SUCCESS(Status))
         return Status;
-    if (!DxgkpDeviceExecutionActive(Device))
+    if (!DxgkDeviceMemoryAvailable(Device))
     {
         DxgkDereferenceDevice(Device);
         return STATUS_DEVICE_REMOVED;
@@ -8863,7 +8878,7 @@ DxgkGetAllocationPriorityWithAccessMode(
     Status = DxgkpValidateDeviceHandleForIoctl(pData->hDevice, &Adapter, &Device);
     if (!NT_SUCCESS(Status))
         return Status;
-    if (!DxgkpDeviceExecutionActive(Device))
+    if (!DxgkDeviceMemoryAvailable(Device))
     {
         Status = STATUS_DEVICE_REMOVED;
         goto Cleanup;
@@ -9690,7 +9705,7 @@ DxgkOfferAllocations(
     Status = DxgkpValidateDeviceHandleForIoctl(pData->hDevice, &Adapter, &Device);
     if (!NT_SUCCESS(Status))
         return Status;
-    if (!DxgkpDeviceExecutionActive(Device))
+    if (!DxgkDeviceMemoryAvailable(Device))
     {
         DxgkDereferenceDevice(Device);
         return STATUS_DEVICE_REMOVED;
@@ -9792,7 +9807,7 @@ DxgkReclaimAllocations(
     Status = DxgkpValidateDeviceHandleForIoctl(pData->hDevice, &Adapter, &Device);
     if (!NT_SUCCESS(Status))
         return Status;
-    if (!DxgkpDeviceExecutionActive(Device))
+    if (!DxgkDeviceMemoryAvailable(Device))
     {
         DxgkDereferenceDevice(Device);
         return STATUS_DEVICE_REMOVED;
@@ -10567,7 +10582,7 @@ DxgkpReferencePagingQueueDevice(
         DxgkpDereferencePagingQueue(Queue);
         return STATUS_DELETE_PENDING;
     }
-    if (!DxgkpDeviceExecutionActive(Queue->Device))
+    if (!DxgkDeviceMemoryAvailable(Queue->Device))
     {
         DxgkDereferenceDevice(Queue->Device);
         DxgkpDereferencePagingQueue(Queue);
@@ -10609,7 +10624,7 @@ DxgkpReferencePagingQueueForPaging(
         DxgkpDereferencePagingQueue(Queue);
         return STATUS_DELETE_PENDING;
     }
-    if (!DxgkpDeviceExecutionActive(Queue->Device))
+    if (!DxgkDeviceMemoryAvailable(Queue->Device))
     {
         DxgkDereferenceDevice(Queue->Device);
         DxgkpDereferencePagingQueue(Queue);
@@ -10698,6 +10713,8 @@ DxgkpReclaimAllocationsPacket(
                          NumAllocations,
                          Results);
         }
+        if (Status == STATUS_INVALID_DEVICE_STATE)
+            Status = STATUS_INVALID_PARAMETER;
     }
     else
     {
@@ -10734,6 +10751,8 @@ DxgkpReclaimAllocationsPacket(
                         Results[Index] = Discarded ? TRUE : FALSE;
                 }
             }
+            if (Status == STATUS_INVALID_DEVICE_STATE)
+                Status = STATUS_INVALID_PARAMETER;
         }
     }
     if (!NT_SUCCESS(Status))
@@ -10999,7 +11018,7 @@ DxgkCreatePagingQueue(
     Status = DxgkReferenceOwnedDeviceByHandle(pData->hDevice, PsGetCurrentProcess(), &Adapter, &Device);
     if (!NT_SUCCESS(Status))
         return Status;
-    if (!DxgkpDeviceExecutionActive(Device))
+    if (!DxgkDeviceMemoryAvailable(Device))
     {
         DxgkDereferenceDevice(Device);
         return STATUS_DEVICE_REMOVED;
@@ -11977,7 +11996,7 @@ DxgkSubmitCommand(
                     SubmitCommand->BroadcastContext[0], Status);
         return Status;
     }
-    if (!DxgkpDeviceExecutionActive(Device))
+    if (!DxgkDeviceMemoryAvailable(Device))
     {
         DxgkDereferenceContext(Context);
         return STATUS_DEVICE_REMOVED;
@@ -12041,9 +12060,10 @@ DxgkSubmitCommand(
     KmdTransaction = TRUE;
     if (!DxgkpDeviceExecutionActive(Device))
     {
+        Status = DxgkpLostDeviceSubmitStatus(Device);
         DxgkEndKmdTransaction(Adapter);
         DxgkDereferenceContext(Context);
-        return STATUS_DEVICE_REMOVED;
+        return Status;
     }
     {
         /*
@@ -12145,7 +12165,12 @@ DxgkSubmitCommand(
     if (KmdTransaction)
         DxgkEndKmdTransaction(Adapter);
     if (!NT_SUCCESS(Status))
+    {
+        /* The device can fail after the check above. */
+        if (Status == STATUS_DEVICE_REMOVED)
+            Status = DxgkpLostDeviceSubmitStatus(Device);
         DxgkDereferenceContext(Context);
+    }
     return Status;
 }
 
@@ -13316,7 +13341,7 @@ DxgkpDispatchBufferedIoctlWorker(
                 DXGKRNL_WARN("D3DKMTLock: invalid device 0x%X\n", pLock->hDevice);
                 return STATUS_INVALID_PARAMETER;
             }
-            if (!DxgkpDeviceExecutionActive(LockDevice))
+            if (!DxgkDeviceMemoryAvailable(LockDevice))
             {
                 DxgkDereferenceDevice(LockDevice);
                 return STATUS_DEVICE_REMOVED;
@@ -13610,7 +13635,7 @@ DxgkpDispatchBufferedIoctlWorker(
             if (!NT_SUCCESS(Status))
                 return STATUS_INVALID_HANDLE;
 
-            if (!DxgkpDeviceExecutionActive(Device))
+            if (!DxgkDeviceMemoryAvailable(Device))
             {
                 Status = STATUS_DEVICE_REMOVED;
             }
@@ -14557,7 +14582,7 @@ DxgkpDispatchBufferedIoctlWorker(
             Status = DxgkReferenceOwnedDeviceByHandle(pEvict->hDevice, PsGetCurrentProcess(), &Adapter, &Device);
             if (!NT_SUCCESS(Status))
                 return Status;
-            if (!DxgkpDeviceExecutionActive(Device))
+            if (!DxgkDeviceMemoryAvailable(Device))
             {
                 DxgkDereferenceDevice(Device);
                 return STATUS_DEVICE_REMOVED;

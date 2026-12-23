@@ -26,6 +26,7 @@ list(APPEND SOURCE
     diskspace.c
     driver.c
     drvstore.c
+    infusers.c
     install.c
     interface.c
     misc.c
