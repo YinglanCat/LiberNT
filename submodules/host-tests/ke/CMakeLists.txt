@@ -10,6 +10,27 @@ add_custom_command(OUTPUT ${XSTATE_TEST_SOURCE}
 add_executable(ke_xstate_layout ${XSTATE_TEST_SOURCE})
 add_test(NAME ke.xstate_layout COMMAND ke_xstate_layout)
 
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/la64_machine_report_ke.h
+    SOURCE ${REACTOS_HOST_SOURCE_ROOT}/ntos/include/internal/loongarch64/ke.h
+    BLOCKS "#define KI_EMULATED_USER_MACHINE " "#define KI_EMULATED_USER_SYSTEM_DLL ")
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/la64_machine_report_sysinfo.h
+    SOURCE ${REACTOS_HOST_SOURCE_ROOT}/ntos/ex/exsysinfo.c
+    FUNCTIONS ExpQuerySupportedProcessorArchitectures)
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/la64_machine_report_ps.h
+    SOURCE ${REACTOS_HOST_SOURCE_ROOT}/ntos/ps/psprocess.c
+    BLOCKS "        SECTION_IMAGE_INFORMATION ImageInformation;" "                               KI_EMULATED_USER_MACHINE : IMAGE_FILE_MACHINE_NATIVE;")
+add_executable(ke_la64_machine_report t_la64_machine_report.c
+    ${CMAKE_CURRENT_BINARY_DIR}/la64_machine_report_ke.h
+    ${CMAKE_CURRENT_BINARY_DIR}/la64_machine_report_sysinfo.h
+    ${CMAKE_CURRENT_BINARY_DIR}/la64_machine_report_ps.h)
+target_compile_options(ke_la64_machine_report PRIVATE -std=gnu11 -g -Wall -Wextra -Wno-unused-function
+    -fsanitize=address,undefined -fno-sanitize-recover=all)
+target_link_options(ke_la64_machine_report PRIVATE -fsanitize=address,undefined)
+target_include_directories(ke_la64_machine_report PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${REACTOS_HOST_SOURCE_ROOT}/submodules/host-tests/hostwdk/include)
+add_test(NAME ke.la64_machine_report COMMAND ke_la64_machine_report)
+
 host_c_test(NAME ke.dpc_barrier SOURCE t_dpc_barrier.c COMPONENT ntoskrnl LIBS pthread TIMEOUT 30)
 host_c_test(NAME ke.dpc_retire_window SOURCE t_dpc_retire_window.c COMPONENT ntoskrnl)
 host_c_test(NAME ke.nx_policy SOURCE t_nx_policy.c COMPONENT ntoskrnl)
