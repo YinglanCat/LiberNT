@@ -182,6 +182,24 @@ target_compile_options(ke_arm_secondary_dispatch PRIVATE -std=gnu11 -O1 -Wall -W
 target_include_directories(ke_arm_secondary_dispatch PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 add_test(NAME ke.arm_secondary_dispatch COMMAND ke_arm_secondary_dispatch)
 
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/la64_errata_features.h
+    SOURCE ${REACTOS_HOST_SOURCE_ROOT}/ntos/ke/loongarch64/features.c
+    FUNCTIONS KiLa64ComputeCounterFrequency KiLa64ApplyProcessorErrata? KiLa64IdentifyProcessor)
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/la64_errata_mproc.h
+    SOURCE ${REACTOS_HOST_SOURCE_ROOT}/ntos/ke/loongarch64/mproc.c
+    FUNCTIONS KiLa64ApplyApProcessorErrata?)
+add_executable(ke_la64_errata t_la64_errata.c
+    ${CMAKE_CURRENT_BINARY_DIR}/la64_errata_features.h
+    ${CMAKE_CURRENT_BINARY_DIR}/la64_errata_mproc.h)
+target_compile_options(ke_la64_errata PRIVATE -std=gnu11 -g -Wall -Wextra -Wno-unused-function
+    -fsanitize=address,undefined -fno-sanitize-recover=all)
+target_link_options(ke_la64_errata PRIVATE -fsanitize=address,undefined)
+target_include_directories(ke_la64_errata PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${REACTOS_HOST_SOURCE_ROOT}/submodules/host-tests/hostwdk/include
+    ${REACTOS_HOST_SOURCE_ROOT}/ntos/ke/loongarch64)
+add_test(NAME ke.la64_errata COMMAND ke_la64_errata)
+
 find_program(KE_ARM_CLANG NAMES clang)
 find_program(KE_ARM_LD NAMES ld.lld ld.lld-mp-21 ld.lld-mp-19)
 find_program(KE_ARM_QEMU NAMES qemu-system-arm)

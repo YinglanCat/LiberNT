@@ -25,6 +25,20 @@ typedef struct _KI_LA64_AP
     DECLSPEC_ALIGN(16) UCHAR PanicStack[KERNEL_STACK_SIZE];
 } KI_LA64_AP;
 
+static
+VOID
+KiLa64ApplyApProcessorErrata(
+    _In_ PKPRCB Prcb)
+{
+    KI_LA64_IMPCTL1_RESULT Result;
+
+    if (!KiLa64ApplyProcessorErrata(Prcb->Number, &Result) && Result.Matched)
+    {
+        DPRINT1("LoongArch64: CPU %lu (prid 0x%08lx) IMPCTL1.STFILL readback failed (0x%08I64x->0x%08I64x)\n",
+                Prcb->Number, Result.ProcessorId, Result.Before, Result.After);
+    }
+}
+
 static DECLSPEC_NORETURN VOID NTAPI
 KiLa64StartProcessor(KI_LA64_AP *Ap)
 {
@@ -43,6 +57,7 @@ KiLa64StartProcessor(KI_LA64_AP *Ap)
         for (;;)
             __asm__ __volatile__("idle 0" ::: "memory");
     }
+    KiLa64ApplyApProcessorErrata(Prcb);
     if (!KiLa64InitializeTrapVector())
         KeBugCheckEx(HAL_INITIALIZATION_FAILED, Prcb->Number, Pcr->CpuId, 0, 0);
     Ap->Stage = 1;
@@ -183,7 +198,17 @@ CODE_SEG("INIT") VOID NTAPI KeStartAllProcessors(VOID)
             }
             YieldProcessor();
         }
-        DPRINT1("LoongArch64: CPU %lu (id %lu) online\n", Number, CpuId);
+        if (Number < MAXIMUM_PROCESSORS && KiLa64CpuImpCtl1[Number].Matched)
+        {
+            DPRINT1("LoongArch64: CPU %lu (id %lu, prid 0x%08lx) online, impctl1 0x%08I64x->0x%08I64x (%s)\n",
+                    Number, CpuId, KiLa64CpuImpCtl1[Number].ProcessorId,
+                    KiLa64CpuImpCtl1[Number].Before, KiLa64CpuImpCtl1[Number].After,
+                    KiLa64CpuImpCtl1[Number].Verified ? "stfill clear" : "STFILL STILL SET");
+        }
+        else
+        {
+            DPRINT1("LoongArch64: CPU %lu (id %lu) online\n", Number, CpuId);
+        }
     }
     KiLa64InitializeCoreSets();
     DPRINT1("LoongArch64: %u processors online, affinity %Ix\n",
