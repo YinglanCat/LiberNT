@@ -78,3 +78,21 @@ add_test(NAME rtl_assert COMMAND rtl_assert)
 set_tests_properties(rtl_assert PROPERTIES TIMEOUT 20)
 
 host_c_test(NAME rtl.unicode_string_printfex SOURCE t_unicode_string_printfex.c TIMEOUT 20)
+
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/la64_slist_extracted.h
+    SOURCE ${REACTOS_HOST_SOURCE_ROOT}/sdk/lib/rtl/loongarch64/slist.c
+    FROM "#define LA64_SLIST_")
+
+add_executable(rtl_la64_slist t_la64_slist.c ${CMAKE_CURRENT_BINARY_DIR}/la64_slist_extracted.h)
+target_include_directories(rtl_la64_slist PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${REACTOS_HOST_SOURCE_ROOT}/submodules/host-tests/hostwdk/include)
+target_compile_options(rtl_la64_slist PRIVATE -std=gnu11 -g -O1 -Wall -Wextra -Wno-unused-function -fsanitize=address,undefined -fno-sanitize-recover=all)
+target_link_options(rtl_la64_slist PRIVATE -fsanitize=address,undefined)
+target_link_libraries(rtl_la64_slist PRIVATE pthread)
+add_test(NAME rtl.la64_slist COMMAND rtl_la64_slist)
+
+add_executable(rtl_la64_slist_kernel t_la64_slist.c ${CMAKE_CURRENT_BINARY_DIR}/la64_slist_extracted.h)
+target_compile_definitions(rtl_la64_slist_kernel PRIVATE RTL_KERNEL_CONTEXT TEST_KERNEL_CONTEXT)
+target_include_directories(rtl_la64_slist_kernel PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${REACTOS_HOST_SOURCE_ROOT}/submodules/host-tests/hostwdk/include)
+target_compile_options(rtl_la64_slist_kernel PRIVATE -std=gnu11 -g -O1 -Wall -Wextra -Wno-unused-function -fsanitize=address,undefined -fno-sanitize-recover=all)
+target_link_options(rtl_la64_slist_kernel PRIVATE -fsanitize=address,undefined)
+add_test(NAME rtl.la64_slist_kernel COMMAND rtl_la64_slist_kernel)

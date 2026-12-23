@@ -41,6 +41,16 @@ RtlpLoongArchSListFail(_In_ ULONG Code)
 }
 
 static
+BOOLEAN
+RtlpLoongArchIsValidRegion(_In_ ULONGLONG Region)
+{
+    if (Region & LA64_SLIST_RESERVED)
+        return FALSE;
+
+    return (Region == 0) || ((Region & LA64_SLIST_HEADER_TYPE) != 0);
+}
+
+static
 ULONGLONG
 RtlpLoongArchAcquireSList(
     _Inout_ PSLIST_HEADER SListHead,
@@ -65,9 +75,11 @@ RtlpLoongArchAcquireSList(
             continue;
         }
 
-        if (!(Region & LA64_SLIST_HEADER_TYPE) ||
-            (Region & LA64_SLIST_RESERVED))
+        if (!RtlpLoongArchIsValidRegion(Region))
         {
+#ifdef RTL_KERNEL_CONTEXT
+            KeRestoreInterrupts(*WereEnabled);
+#endif
             RtlpLoongArchSListFail(FAST_FAIL_CORRUPT_LIST_ENTRY);
         }
 
@@ -79,8 +91,54 @@ RtlpLoongArchAcquireSList(
                                         __ATOMIC_ACQUIRE,
                                         __ATOMIC_RELAXED))
         {
+            if (Region == 0 &&
+                __atomic_load_n(&SListHead->Alignment, __ATOMIC_RELAXED) != 0)
+            {
+                __atomic_store_n(&SListHead->Region, 0, __ATOMIC_RELEASE);
+#ifdef RTL_KERNEL_CONTEXT
+                KeRestoreInterrupts(*WereEnabled);
+#endif
+                RtlpLoongArchSListFail(FAST_FAIL_CORRUPT_LIST_ENTRY);
+            }
             return Region;
         }
+    }
+}
+
+static
+VOID
+RtlpLoongArchReadSnapshot(
+    _In_ const SLIST_HEADER *SListHead,
+    _Out_ PSLIST_HEADER Snapshot)
+{
+    ULONGLONG Region1, Region2, Alignment;
+
+    if ((SListHead == NULL) || ((ULONG_PTR)SListHead & 15))
+        RtlpLoongArchSListFail(FAST_FAIL_INVALID_ARG);
+
+    for (;;)
+    {
+        Region1 = __atomic_load_n(&SListHead->Region, __ATOMIC_ACQUIRE);
+        if (Region1 & LA64_SLIST_LOCK_BIT)
+        {
+            YieldProcessor();
+            continue;
+        }
+
+        if (!RtlpLoongArchIsValidRegion(Region1))
+            RtlpLoongArchSListFail(FAST_FAIL_CORRUPT_LIST_ENTRY);
+
+        Alignment = __atomic_load_n(&SListHead->Alignment, __ATOMIC_ACQUIRE);
+        Region2 = __atomic_load_n(&SListHead->Region, __ATOMIC_ACQUIRE);
+        if (Region1 != Region2)
+            continue;
+
+        if (Region1 == 0 && Alignment != 0)
+            RtlpLoongArchSListFail(FAST_FAIL_CORRUPT_LIST_ENTRY);
+
+        Snapshot->Alignment = Alignment;
+        Snapshot->Region = Region1;
+        return;
     }
 }
 
@@ -95,7 +153,7 @@ RtlpLoongArchPublishSList(
 
     __atomic_store_n(&SListHead->Alignment,
                      NewHeader->Alignment,
-                     __ATOMIC_RELAXED);
+                     __ATOMIC_RELEASE);
     __atomic_store_n(&SListHead->Region, Region, __ATOMIC_RELEASE);
 #ifdef RTL_KERNEL_CONTEXT
     KeRestoreInterrupts(WereEnabled);
@@ -128,14 +186,9 @@ PSLIST_ENTRY
 NTAPI
 RtlFirstEntrySList(_In_ const SLIST_HEADER *SListHead)
 {
-    PSLIST_HEADER MutableHead = (PSLIST_HEADER)SListHead;
     SLIST_HEADER Header;
-    BOOLEAN WereEnabled;
 
-    Header.Region = RtlpLoongArchAcquireSList(MutableHead, &WereEnabled);
-    Header.Alignment = __atomic_load_n(&SListHead->Alignment,
-                                       __ATOMIC_RELAXED);
-    RtlpLoongArchPublishSList(MutableHead, &Header, WereEnabled);
+    RtlpLoongArchReadSnapshot(SListHead, &Header);
     return RtlpLoongArchDecodeSList(Header.Region);
 }
 
@@ -144,12 +197,8 @@ NTAPI
 RtlQueryDepthSList(_In_ PSLIST_HEADER SListHead)
 {
     SLIST_HEADER Header;
-    BOOLEAN WereEnabled;
 
-    Header.Region = RtlpLoongArchAcquireSList(SListHead, &WereEnabled);
-    Header.Alignment = __atomic_load_n(&SListHead->Alignment,
-                                       __ATOMIC_RELAXED);
-    RtlpLoongArchPublishSList(SListHead, &Header, WereEnabled);
+    RtlpLoongArchReadSnapshot(SListHead, &Header);
     return Header.Header16.Depth;
 }
 
