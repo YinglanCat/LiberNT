@@ -48,6 +48,20 @@ add_executable(hal_acpi_ecam_offset t_acpi_ecam_offset.c ${CMAKE_CURRENT_BINARY_
 target_compile_options(hal_acpi_ecam_offset PRIVATE -std=gnu11 -O1 -Wall -Wextra -Wno-unused-function)
 target_include_directories(hal_acpi_ecam_offset PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 add_test(NAME hal.acpi_ecam_offset COMMAND hal_acpi_ecam_offset)
+
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/la64_pci_window_extracted.h SOURCE ${REACTOS_HOST_SOURCE_ROOT}/hal/halloongarch64/pci.c
+    BLOCKS "typedef struct _HALP_LA64_PCI_HOST" "static HALP_LA64_PCI_HOST HalpLa64PciHost;"
+    FUNCTIONS HalpLa64PciBusMatches HalTranslateBusAddress HalpLa64ClampToWindow
+              HalpLa64DecodeMemoryRequirement? HalpLa64WindowFitsRequest? HalpLa64SelectMemoryWindow?
+              HalAdjustResourceList)
+add_executable(hal_la64_pci_window t_la64_pci_window.c ${CMAKE_CURRENT_BINARY_DIR}/la64_pci_window_extracted.h)
+target_compile_options(hal_la64_pci_window PRIVATE -std=gnu11 -g -O1 -Wall -Wextra -Wno-unused-function -Wno-unused-variable -fsanitize=address,undefined -fno-sanitize-recover=all)
+target_link_options(hal_la64_pci_window PRIVATE -fsanitize=address,undefined)
+target_include_directories(hal_la64_pci_window PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${REACTOS_HOST_SOURCE_ROOT}/submodules/host-tests/hostwdk/include)
+add_test(NAME hal.la64_pci_window COMMAND hal_la64_pci_window)
+
 host_c_test(NAME kd.break_in_keyboard SOURCE t_kd_break_in.c COMPONENT ntoskrnl)
 host_c_test(NAME kd.break_in_network SOURCE t_kd_net_break_in.c COMPONENT ntoskrnl)
 host_c_test(NAME ps.working_set_watch_query SOURCE t_working_set_watch_query.c COMPONENT ntoskrnl)
