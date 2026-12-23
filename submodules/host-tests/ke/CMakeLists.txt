@@ -96,6 +96,21 @@ target_compile_options(ke_arm64_counter_read PRIVATE -std=gnu11 -O1 -Wall -Wextr
 target_include_directories(ke_arm64_counter_read PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 add_test(NAME ke.arm64_counter_read COMMAND ke_arm64_counter_read)
 
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/la64_clock_extracted.h
+    SOURCE ${REACTOS_HOST_SOURCE_ROOT}/hal/halloongarch64/clock.c
+    BLOCKS "typedef struct _HALP_LA64_CLOCK" "ULONG HalpLa64ProfileInterval"
+    FUNCTIONS HalpLa64ClampCountdown? HalpLa64WaitTimerSync? HalpLa64IncrementToTicks
+              HalpLa64ClearTimerInterrupt HalpLa64ProgramTimer HalpLa64StartClock
+              HalpLa64SuspendClockTick HalpLa64ConsumeIdleTicks HalpLa64ResumeClockTick)
+add_executable(hal_la64_clock t_la64_clock.c ${CMAKE_CURRENT_BINARY_DIR}/la64_clock_extracted.h)
+target_compile_options(hal_la64_clock PRIVATE -std=gnu11 -g -Wall -Wextra -Wno-unused-function
+    -fsanitize=address,undefined -fno-sanitize-recover=all)
+target_link_options(hal_la64_clock PRIVATE -fsanitize=address,undefined)
+target_include_directories(hal_la64_clock PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${REACTOS_HOST_SOURCE_ROOT}/submodules/host-tests/hostwdk/include)
+add_test(NAME hal.la64_clock COMMAND hal_la64_clock)
+
 host_extract(${CMAKE_CURRENT_BINARY_DIR}/arm_boot_mark_enum.h SOURCE ${REACTOS_HOST_SOURCE_ROOT}/ntos/include/internal/ke.h
     BLOCKS "typedef enum _KI_BOOT_MARK" "} KI_BOOT_MARK")
 host_extract(${CMAKE_CURRENT_BINARY_DIR}/arm_boot_mark.h SOURCE ${REACTOS_HOST_SOURCE_ROOT}/ntos/ke/arm/kiinit.c

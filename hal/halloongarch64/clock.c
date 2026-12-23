@@ -20,6 +20,7 @@
 typedef struct _HALP_LA64_CLOCK
 {
     ULONG64 Period;         /* ticks programmed into TCFG.InitVal */
+    ULONG64 DisabledAt;     /* RDTIME.D when TCFG.En was last cleared */
     ULONG Increment;        /* 100 ns units credited per tick */
     ULONG RunTimeElapsed;   /* non-boot CPUs accumulate to one increment */
     ULONG64 ProfileElapsed;
@@ -28,34 +29,98 @@ typedef struct _HALP_LA64_CLOCK
     ULONG64 PeriodStart;
 } HALP_LA64_CLOCK;
 
+#define HALP_LA64_TCFG_MIN_COUNTDOWN 0x0000000000000600ULL
+#define HALP_LA64_TCFG_MAX_COUNTDOWN 0x0000FFFFFFFFFFFCULL
+#define HALP_LA64_TCFG_SYNC_TICKS    2ULL
+
 static HALP_LA64_CLOCK HalpLa64Clocks[MAXIMUM_PROCESSORS];
 static BOOLEAN HalpProfileEnabled;
 ULONG HalpLa64ProfileInterval = HALP_LA64_DEFAULT_PROFILE_INTERVAL;
 
-/* 100 ns units to timer ticks, rounded up and then up again to the multiple of
- * four TCFG.InitVal requires [V1-7.6.2]. */
+static
+ULONG64
+HalpLa64ReadTcfg(VOID)
+{
+    ULONG64 Value;
+
+    __asm__ __volatile__("csrrd %0, %1"
+                         : "=r"(Value)
+                         : "i"(HALP_LA64_CSR_TCFG)
+                         : "memory");
+    return Value;
+}
+
+static
+VOID
+HalpLa64WriteTcfg(
+    _In_ ULONG64 Value)
+{
+    __asm__ __volatile__("csrwr %0, %1\n\tdbar 0"
+                         : "+r"(Value)
+                         : "i"(HALP_LA64_CSR_TCFG)
+                         : "memory");
+}
+
+static
+VOID
+HalpLa64WriteTiclr(
+    _In_ ULONG64 Value)
+{
+    __asm__ __volatile__("csrwr %0, %1\n\tdbar 0"
+                         : "+r"(Value)
+                         : "i"(HALP_LA64_CSR_TICLR)
+                         : "memory");
+}
+
+static
+ULONG64
+HalpLa64ClampCountdown(
+    _In_ ULONG64 Ticks)
+{
+    if (Ticks < HALP_LA64_TCFG_MIN_COUNTDOWN)
+        return HALP_LA64_TCFG_MIN_COUNTDOWN;
+    if (Ticks > HALP_LA64_TCFG_MAX_COUNTDOWN)
+        return HALP_LA64_TCFG_MAX_COUNTDOWN;
+    return (Ticks + 3ULL) & ~(ULONG64)3;
+}
+
+static
+VOID
+HalpLa64WaitTimerSync(
+    _In_ ULONG64 Since)
+{
+    ULONG Spins;
+
+    for (Spins = 0;
+         Spins < 1024 && (HalpLa64ReadTime() - Since) < HALP_LA64_TCFG_SYNC_TICKS;
+         Spins++)
+    {
+        YieldProcessor();
+    }
+}
+
 static
 ULONG64
 HalpLa64IncrementToTicks(
     _In_ ULONG Increment)
 {
-    ULONG64 Ticks = ((ULONG64)Increment * HalpLa64TimerFrequency + 9999999ULL) / 10000000ULL;
+    ULONG64 Quotient = HalpLa64TimerFrequency / 10000000ULL;
+    ULONG64 Remainder = HalpLa64TimerFrequency % 10000000ULL;
+    ULONG64 RemTicks = ((ULONG64)Increment * Remainder + 9999999ULL) / 10000000ULL;
+    ULONG64 Ticks;
 
-    if (Ticks < 4)
-        Ticks = 4;
-    return (Ticks + 3) & ~(ULONG64)3;
+    if (Increment > 0 && Quotient > (HALP_LA64_TCFG_MAX_COUNTDOWN - RemTicks) / Increment)
+        return HALP_LA64_TCFG_MAX_COUNTDOWN;
+
+    Ticks = (ULONG64)Increment * Quotient + RemTicks;
+    return HalpLa64ClampCountdown(Ticks);
 }
 
 static
 VOID
 HalpLa64ClearTimerInterrupt(VOID)
 {
-    ULONG Tmp = (ULONG)HALP_LA64_TICLR_CLR;
-
-    __asm__ __volatile__("csrwr %0, %1"
-                         : "+r"(Tmp)
-                         : "i"(HALP_LA64_CSR_TICLR)
-                         : "memory");
+    HalpLa64WriteTiclr(HALP_LA64_TICLR_CLR);
 }
 
 static
@@ -64,15 +129,10 @@ HalpLa64ProgramTimer(
     _In_ ULONG64 Period,
     _In_ BOOLEAN OneShot)
 {
-    ULONG Value = (ULONG)Period | HALP_LA64_TCFG_EN | (OneShot ? 0 : HALP_LA64_TCFG_PERIODIC);
+    ULONG64 Countdown = HalpLa64ClampCountdown(Period);
+    ULONG64 Value = Countdown | HALP_LA64_TCFG_EN | (OneShot ? 0ULL : HALP_LA64_TCFG_PERIODIC);
 
-    /* TCFG [V1-7.6.2]: En 0, Periodic 1, InitVal n-1:2. The hardware appends
-     * the two low zero bits the field does not store, so a 4-aligned period
-     * written here is the countdown the timer uses. */
-    __asm__ __volatile__("csrwr %0, %1"
-                         : "+r"(Value)
-                         : "i"(HALP_LA64_CSR_TCFG)
-                         : "memory");
+    HalpLa64WriteTcfg(Value);
 }
 
 VOID
@@ -82,6 +142,8 @@ HalpLa64StartClock(VOID)
 
     Clock->Increment = HalpLa64CurrentTimeIncrement;
     Clock->Period = HalpLa64IncrementToTicks(Clock->Increment);
+    Clock->Suspended = FALSE;
+    Clock->OneShot = FALSE;
     HalpLa64ClearTimerInterrupt();
     Clock->PeriodStart = HalpLa64ReadTime();
     HalpLa64ProgramTimer(Clock->Period, FALSE);
@@ -93,16 +155,15 @@ HalpLa64SuspendClockTick(VOID)
 {
     ULONG Number = KeGetCurrentProcessorNumber();
     HALP_LA64_CLOCK *Clock = &HalpLa64Clocks[Number];
-    ULONG Tmp = 0;
+    ULONG64 Value;
 
     /* The boot CPU's tick is the system time source and may not stop. */
     if ((Number == 0) || Clock->Suspended || HalpProfileEnabled)
         return;
     Clock->Suspended = TRUE;
-    __asm__ __volatile__("csrwr %0, %1"
-                         : "+r"(Tmp)
-                         : "i"(HALP_LA64_CSR_TCFG)
-                         : "memory");
+    Value = HalpLa64ReadTcfg() & ~(ULONG64)HALP_LA64_TCFG_EN;
+    HalpLa64WriteTcfg(Value);
+    Clock->DisabledAt = HalpLa64ReadTime();
     HalpLa64ClearTimerInterrupt();
 }
 
@@ -159,8 +220,9 @@ HalpLa64ResumeClockTick(VOID)
         return 0;
     Clock->Suspended = FALSE;
     Ticks = HalpLa64ConsumeIdleTicks(Clock, &Delay);
-    Delay = (Delay + 3) & ~(ULONG64)3;
+    Delay = HalpLa64ClampCountdown(Delay);
     Clock->OneShot = Delay != Clock->Period;
+    HalpLa64WaitTimerSync(Clock->DisabledAt);
     HalpLa64ClearTimerInterrupt();
     HalpLa64ProgramTimer(Delay, Clock->OneShot);
     return Ticks;
