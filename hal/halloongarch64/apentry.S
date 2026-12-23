@@ -62,4 +62,6 @@ HalpLa64ApEntry:
 .Lpark:
     idle    0
     b       .Lpark
+    .globl HalpLa64ApEntryEnd
+HalpLa64ApEntryEnd:
     .size HalpLa64ApEntry, . - HalpLa64ApEntry

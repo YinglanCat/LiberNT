@@ -37,6 +37,7 @@ C_ASSERT(FIELD_OFFSET(HALP_LA64_AP_STATE, CpuId) == 120);
 C_ASSERT(FIELD_OFFSET(HALP_LA64_AP_STATE, Euen) == 128);
 
 VOID HalpLa64ApEntry(VOID);
+extern const UCHAR HalpLa64ApEntryEnd[];
 HALP_LA64_AP_STATE HalpLa64ApState;
 static ULONG HalpLa64StartedProcessors = 1;
 
@@ -165,12 +166,17 @@ HalStartNextProcessor(
 {
     ULONG Id = HalpLa64QueryProcessorId(HalpLa64StartedProcessors);
     ULONG64 Entry = (ULONG_PTR)HalpLa64ApEntry - HalpLa64DirectMapBase;
+    SIZE_T EntrySize = (ULONG_PTR)HalpLa64ApEntryEnd - (ULONG_PTR)HalpLa64ApEntry;
     HALP_LA64_AP_STATE *Ap = &HalpLa64ApState;
+    ULONG64 StatePa = (ULONG_PTR)Ap - HalpLa64DirectMapBase;
     PKSPECIAL_REGISTERS Registers;
 
     UNREFERENCED_PARAMETER(LoaderBlock);
-    if (Id == MAXULONG || !ProcessorState || !Entry || Entry >= HalpLa64PhysicalLimit ||
-        (ULONG_PTR)Ap - HalpLa64DirectMapBase >= HalpLa64PhysicalLimit)
+    if (Id > HALP_LA64_IPI_TARGET_MASK || !ProcessorState ||
+        !Entry || !EntrySize || Entry >= HalpLa64PhysicalLimit ||
+        EntrySize > HalpLa64PhysicalLimit - Entry ||
+        StatePa >= HalpLa64PhysicalLimit ||
+        sizeof(*Ap) > HalpLa64PhysicalLimit - StatePa)
         return FALSE;
     Registers = &ProcessorState->SpecialRegisters;
     RtlCopyMemory(Ap->Dmw, Registers->Dmw, sizeof(Ap->Dmw));
@@ -187,6 +193,8 @@ HalStartNextProcessor(
     Ap->Argument = ProcessorState->ContextFrame.A0;
     Ap->CpuId = Id;
     Ap->Euen = Registers->Euen;
+    HalpLa64FlushPhysicalRange(StatePa, sizeof(*Ap));
+    HalpLa64FlushPhysicalRange(Entry, EntrySize);
     ++HalpLa64StartedProcessors;
     HalpLa64StartCore(Id, Entry);
     return TRUE;

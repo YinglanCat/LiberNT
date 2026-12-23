@@ -632,6 +632,26 @@ HalpLa64InitializeIpi(VOID)
     HalpLa64IocsrWrite32(HALP_LA64_IPI_ENABLE, 1u << HALP_LA64_IPI_VECTOR);
 }
 
+static
+VOID
+HalpLa64WriteMailbox(
+    _In_ ULONG Id,
+    _In_ ULONG Mailbox,
+    _In_ ULONG64 Value)
+{
+    ULONG64 Base = (ULONG64)HALP_LA64_SEND_BLOCKING |
+                   ((ULONG64)(Id & HALP_LA64_IPI_TARGET_MASK) << HALP_LA64_IPI_TARGET_SHIFT);
+    ULONG SlotLo = (Mailbox & 3U) * 2U;
+    ULONG SlotHi = SlotLo + 1U;
+
+    HalpLa64IocsrWrite64(HALP_LA64_MBOX_SEND,
+                         (Value & 0xFFFFFFFF00000000ULL) | Base |
+                         ((ULONG64)SlotHi << HALP_LA64_MBOX_SLOT_SHIFT));
+    HalpLa64IocsrWrite64(HALP_LA64_MBOX_SEND,
+                         (Value << 32) | Base |
+                         ((ULONG64)SlotLo << HALP_LA64_MBOX_SLOT_SHIFT));
+}
+
 VOID
 HalpLa64StartCore(
     _In_ ULONG Id,
@@ -639,9 +659,13 @@ HalpLa64StartCore(
 {
     ULONG Target = HALP_LA64_SEND_BLOCKING | (Id << HALP_LA64_IPI_TARGET_SHIFT);
 
+    ASSERT(Id <= HALP_LA64_IPI_TARGET_MASK);
+
     KeMemoryBarrier();
-    HalpLa64IocsrWrite64(HALP_LA64_MBOX_SEND, (Entry & 0xFFFFFFFF00000000ULL) | Target | HALP_LA64_MBOX_HIGH);
-    HalpLa64IocsrWrite64(HALP_LA64_MBOX_SEND, (Entry << 32) | Target);
+    HalpLa64WriteMailbox(Id, 3, 0);
+    HalpLa64WriteMailbox(Id, 2, 0);
+    HalpLa64WriteMailbox(Id, 1, 0);
+    HalpLa64WriteMailbox(Id, 0, Entry);
     KeMemoryBarrier();
     HalpLa64IocsrWrite32(HALP_LA64_IPI_SEND, Target | HALP_LA64_IPI_VECTOR);
 }

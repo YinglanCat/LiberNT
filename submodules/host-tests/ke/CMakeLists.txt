@@ -405,3 +405,22 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_include_directories(ke_arm_startup_root PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
     add_test(NAME ke.arm_startup_root COMMAND ke_arm_startup_root)
 endif()
+
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/la64_smp_cache_extracted.h SOURCE ${REACTOS_HOST_SOURCE_ROOT}/hal/halloongarch64/cache.c
+    BLOCKS "#define HALP_LA64_CPUCGF16_L1D_PRESENT" "static HALP_LA64_CACHE_INFO HalpLa64Cache;"
+    FUNCTIONS HalpLa64LineFromCpucfg HalpLa64InitializeCacheInfo HalpLa64FlushPhysicalRange? HalpLa64FlushDmaPhysical)
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/la64_smp_intc_extracted.h SOURCE ${REACTOS_HOST_SOURCE_ROOT}/hal/halloongarch64/intc.c
+    FUNCTIONS HalpLa64WriteMailbox? HalpLa64StartCore)
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/la64_smp_start_extracted.h SOURCE ${REACTOS_HOST_SOURCE_ROOT}/hal/halloongarch64/smp.c
+    BLOCKS "typedef struct _HALP_LA64_AP_STATE" "} HALP_LA64_AP_STATE;"
+    FUNCTIONS HalStartNextProcessor)
+add_executable(hal_la64_smp_startup t_la64_smp_startup.c
+    ${CMAKE_CURRENT_BINARY_DIR}/la64_smp_cache_extracted.h
+    ${CMAKE_CURRENT_BINARY_DIR}/la64_smp_intc_extracted.h
+    ${CMAKE_CURRENT_BINARY_DIR}/la64_smp_start_extracted.h)
+target_compile_options(hal_la64_smp_startup PRIVATE -std=gnu11 -g -O1 -Wall -Wextra -Wno-unused-function -Wno-unused-variable -fsanitize=address,undefined -fno-sanitize-recover=all)
+target_link_options(hal_la64_smp_startup PRIVATE -fsanitize=address,undefined)
+target_include_directories(hal_la64_smp_startup PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${REACTOS_HOST_SOURCE_ROOT}/submodules/host-tests/hostwdk/include)
+add_test(NAME hal.la64_smp_startup COMMAND hal_la64_smp_startup)

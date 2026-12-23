@@ -153,6 +153,36 @@ HalpLa64InvalidateLevel(
     }
 }
 
+VOID
+HalpLa64FlushPhysicalRange(
+    _In_ ULONG64 Physical,
+    _In_ SIZE_T Length)
+{
+    ULONG64 Address, End;
+    ULONG Index, Line;
+
+    if (!Length ||
+        Physical >= HalpLa64PhysicalLimit ||
+        Length > HalpLa64PhysicalLimit - Physical)
+        return;
+
+    HalpLa64InitializeCacheInfo();
+    Line = HalpLa64Cache.LineSize;
+    Address = Physical & ~(ULONG64)(Line - 1);
+    End = Physical + Length;
+    while (Address < End)
+    {
+        ULONG64 Va = HalpLa64DirectMapBase + Address;
+
+        for (Index = 0; Index < HalpLa64Cache.Levels; ++Index)
+            HalpLa64InvalidateLevel(HalpLa64Cache.Level[Index], Va);
+        if (Address > MAXULONGLONG - Line)
+            break;
+        Address += Line;
+    }
+    __asm__ __volatile__("dbar 0\n\tibar 0" ::: "memory");
+}
+
 /* Write back and invalidate every cache line that backs a physical range.
  * Called with the range already owned by the caller (a common buffer or a map
  * register window), so no locking is needed here. */
@@ -161,9 +191,6 @@ HalpLa64FlushDmaPhysical(
     _In_ ULONG64 Physical,
     _In_ SIZE_T Length)
 {
-    ULONG64 Address, End;
-    ULONG Index, Line;
-
     if (!Length)
         return;
     if (HalpLa64Platform.DmaCoherent)
@@ -175,18 +202,7 @@ HalpLa64FlushDmaPhysical(
         return;
     }
 
-    HalpLa64InitializeCacheInfo();
-    Line = HalpLa64Cache.LineSize;
-    Address = Physical & ~(ULONG64)(Line - 1);
-    End = Physical + Length;
-    for (; Address < End; Address += Line)
-    {
-        ULONG64 Va = HalpLa64DirectMapBase + Address;
-
-        for (Index = 0; Index < HalpLa64Cache.Levels; ++Index)
-            HalpLa64InvalidateLevel(HalpLa64Cache.Level[Index], Va);
-    }
-    __asm__ __volatile__("dbar 0" ::: "memory");
+    HalpLa64FlushPhysicalRange(Physical, Length);
 }
 
 /* Video/rectangle flush hook in the HAL private dispatch table. The buffer is
