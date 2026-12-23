@@ -11,6 +11,8 @@
 #define LA64_IMPCTL1_STFILL             (1ULL << 8)
 #define LA64_PRID_LA464_MASK            0x00FFFFF0UL
 #define LA64_PRID_LA464                 0x0014C010UL
+#define LA64_PRID_LA664_MASK            0x00FFF000UL
+#define LA64_PRID_LA664                 0x0014D000UL
 
 typedef struct _KI_LA64_IMPCTL1_RESULT
 {
@@ -35,10 +37,18 @@ KiLa64IsLa464Prid(
 
 static __inline
 BOOLEAN
+KiLa64IsLa664Prid(
+    _In_ ULONG ProcessorId)
+{
+    return (ProcessorId & LA64_PRID_LA664_MASK) == LA64_PRID_LA664;
+}
+
+static __inline
+BOOLEAN
 KiLa64NeedsImpctl1StfillClear(
     _In_ ULONG ProcessorId)
 {
-    return KiLa64IsLa464Prid(ProcessorId);
+    return KiLa64IsLa464Prid(ProcessorId) || KiLa64IsLa664Prid(ProcessorId);
 }
 
 static __inline

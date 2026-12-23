@@ -200,6 +200,18 @@ target_include_directories(ke_la64_errata PRIVATE
     ${REACTOS_HOST_SOURCE_ROOT}/ntos/ke/loongarch64)
 add_test(NAME ke.la64_errata COMMAND ke_la64_errata)
 
+add_executable(ke_la664_errata t_la664_errata.c
+    ${CMAKE_CURRENT_BINARY_DIR}/la64_errata_features.h
+    ${CMAKE_CURRENT_BINARY_DIR}/la64_errata_mproc.h)
+target_compile_options(ke_la664_errata PRIVATE -std=gnu11 -g -Wall -Wextra -Wno-unused-function
+    -fsanitize=address,undefined -fno-sanitize-recover=all)
+target_link_options(ke_la664_errata PRIVATE -fsanitize=address,undefined)
+target_include_directories(ke_la664_errata PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${REACTOS_HOST_SOURCE_ROOT}/submodules/host-tests/hostwdk/include
+    ${REACTOS_HOST_SOURCE_ROOT}/ntos/ke/loongarch64)
+add_test(NAME ke.la664_errata COMMAND ke_la664_errata)
+
 find_program(KE_ARM_CLANG NAMES clang)
 find_program(KE_ARM_LD NAMES ld.lld ld.lld-mp-21 ld.lld-mp-19)
 find_program(KE_ARM_QEMU NAMES qemu-system-arm)
