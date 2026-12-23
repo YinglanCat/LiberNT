@@ -47,8 +47,8 @@ KiIpiSend(
         ASSERT(Prcb != NULL);
         ASSERT(Prcb->Number == Number);
         ASSERT(Prcb->SetMember == AFFINITY_MASK(Number));
-        if (InterlockedOr(&Prcb->RequestSummary, (LONG)Request) == 0)
-            Notify |= Prcb->SetMember;
+        InterlockedOr(&Prcb->RequestSummary, (LONG)Request);
+        Notify |= Prcb->SetMember;
         Remaining &= ~AFFINITY_MASK(Number);
     }
 
@@ -171,15 +171,25 @@ KiIpiServiceRoutine(
     return TRUE;
 }
 
+BOOLEAN
+NTAPI
+KiLa64HasPendingIpiWork(
+    _In_ PKPRCB Prcb)
+{
+    return (ReadNoFence(&Prcb->RequestSummary) != 0) ||
+           (ReadNoFence((volatile LONG *)&Prcb->IpiFrozen) == IPI_FROZEN_STATE_TARGET_FREEZE);
+}
+
 VOID NTAPI
 KiIpiProcessRequests(VOID)
 {
-    if (ReadNoFence(&KeGetCurrentPrcb()->RequestSummary) &&
-        (KiLa64ReadEstat() & LA64_IRQ_BIT(LA64_IRQ_IPI)) &&
-        HalpLa64IpiAcknowledge())
-    {
+    PKPRCB Prcb = KeGetCurrentPrcb();
+
+    if (KiLa64ReadEstat() & LA64_IRQ_BIT(LA64_IRQ_IPI))
+        (VOID)HalpLa64IpiAcknowledge();
+
+    if (KiLa64HasPendingIpiWork(Prcb))
         KiIpiServiceRoutine(NULL, NULL);
-    }
 }
 
 ULONG_PTR
@@ -216,7 +226,7 @@ KiLa64IpiCall(
     while (ReadNoFence(&KiLa64GenericCall.Busy) ||
            InterlockedCompareExchange(&KiLa64GenericCall.Busy, 1, 0))
     {
-        if (ReadNoFence(&KeGetCurrentPrcb()->RequestSummary))
+        if (KiLa64HasPendingIpiWork(KeGetCurrentPrcb()))
         {
             ExecuteIrql = KfRaiseIrql(IPI_LEVEL);
             KiIpiProcessRequests();
@@ -241,7 +251,7 @@ KiLa64IpiCall(
 
     while (ReadAcquire(&KiLa64GenericCall.Arriving))
     {
-        if (ReadNoFence(&KeGetCurrentPrcb()->RequestSummary))
+        if (KiLa64HasPendingIpiWork(KeGetCurrentPrcb()))
         {
             ExecuteIrql = KfRaiseIrql(IPI_LEVEL);
             KiIpiProcessRequests();

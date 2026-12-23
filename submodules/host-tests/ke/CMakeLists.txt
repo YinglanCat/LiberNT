@@ -34,6 +34,25 @@ host_c_test(NAME kd.terminal_size_answer SOURCE t_kd_terminal_size_answer.c COMP
 host_c_test(NAME ke.fstub_partition_style SOURCE t_fstub_partition_style.c COMPONENT ntoskrnl)
 host_c_test(NAME ps.tls_cell SOURCE t_ps_tls_cell.c COMPONENT ntoskrnl)
 host_c_test(NAME ke.amd64_hal_ipi_abi SOURCE t_amd64_hal_ipi_abi.c COMPONENT lib_hal_smp)
+
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/la64_ipi_extracted.h
+    SOURCE ${REACTOS_HOST_SOURCE_ROOT}/ntos/ke/loongarch64/ipi.c
+    BLOCKS "static struct" "} KiLa64GenericCall;"
+    FUNCTIONS KiLa64HasPendingIpiWork? KiIpiSend KiLa64ExecuteGenericCall KiIpiServiceRoutine KiIpiProcessRequests KiLa64IpiCall)
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/la64_ipi_idle_poll.h
+    SOURCE ${REACTOS_HOST_SOURCE_ROOT}/ntos/ke/loongarch64/thrdini.c
+    BLOCKS "        KeDisableInterrupts();" "            KfLowerIrql(OldIrql);")
+add_executable(ke_la64_ipi t_la64_ipi.c
+    ${CMAKE_CURRENT_BINARY_DIR}/la64_ipi_extracted.h
+    ${CMAKE_CURRENT_BINARY_DIR}/la64_ipi_idle_poll.h)
+target_compile_options(ke_la64_ipi PRIVATE -std=gnu11 -g -Wall -Wextra -Wno-unused-function
+    -fsanitize=address,undefined -fno-sanitize-recover=all)
+target_link_options(ke_la64_ipi PRIVATE -fsanitize=address,undefined)
+target_include_directories(ke_la64_ipi PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${REACTOS_HOST_SOURCE_ROOT}/submodules/host-tests/hostwdk/include)
+add_test(NAME ke.la64_ipi COMMAND ke_la64_ipi)
+
 host_c_test(NAME ke.kd_bus_data SOURCE t_kd_bus_data.c COMPONENT ntoskrnl)
 host_c_test(NAME ke.kd_usb_keyboard_drop SOURCE t_kd_usb_keyboard_drop.c COMPONENT ntoskrnl)
 host_c_test(NAME ke.kd_boot_log_crash_drop SOURCE t_kd_boot_log_crash_drop.c COMPONENT ntoskrnl)

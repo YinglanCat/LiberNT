@@ -401,6 +401,7 @@ PKINTERRUPT NTAPI KiLa64QueryInterrupt(_In_ ULONG Source);
 ULONG NTAPI KiLa64QueryInterruptLimit(VOID);
 
 /* ipi.c */
+BOOLEAN NTAPI KiLa64HasPendingIpiWork(_In_ PKPRCB Prcb);
 ULONG_PTR NTAPI KiLa64IpiCall(PKIPI_BROADCAST_WORKER Function, ULONG_PTR Argument,
                               KAFFINITY Targets, BOOLEAN Rendezvous);
 VOID NTAPI KiLa64WaitForInterrupt(VOID);
