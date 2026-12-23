@@ -1119,3 +1119,20 @@ Arm64CaptureDeviceTree(PLOADER_PARAMETER_BLOCK LoaderBlock)
     LoaderBlock->u.Arm64.DeviceTreeSize = DeviceTreeSize;
     TRACE("ARM64: device tree kept at %p (%lu bytes)\n", Copy, DeviceTreeSize);
 }
+
+ULONG
+OslArchExtraMemoryMapDescriptors(VOID)
+{
+    return 0;
+}
+
+VOID
+OslArchAugmentMemoryMap(
+    _Inout_updates_(Capacity) FW_MEMORY_DESCRIPTOR* LoaderMap,
+    _Inout_ PULONG Count,
+    _In_ ULONG Capacity)
+{
+    UNREFERENCED_PARAMETER(LoaderMap);
+    UNREFERENCED_PARAMETER(Count);
+    UNREFERENCED_PARAMETER(Capacity);
+}

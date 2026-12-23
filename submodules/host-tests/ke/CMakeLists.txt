@@ -226,6 +226,16 @@ target_compile_options(ke_arc_system_partition_wait PRIVATE -std=gnu11 -g -Wall 
 target_include_directories(ke_arc_system_partition_wait PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 add_test(NAME ke.arc_system_partition_wait COMMAND ke_arc_system_partition_wait)
 
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/la64_bpi_mem_extracted.h SOURCE ${REACTOS_HOST_SOURCE_ROOT}/bootloader/arch/loongarch64/bpi.c
+    FROM "#define UEFI_LA64_MAX_BPI_EXTS")
+add_executable(boot_la64_bpi_mem t_la64_bpi_mem.c ${CMAKE_CURRENT_BINARY_DIR}/la64_bpi_mem_extracted.h)
+target_compile_options(boot_la64_bpi_mem PRIVATE -std=gnu11 -g -O1 -Wall -Wextra -Wno-unused-function -Wno-unused-variable -fsanitize=address,undefined -fno-sanitize-recover=all)
+target_link_options(boot_la64_bpi_mem PRIVATE -fsanitize=address,undefined)
+target_include_directories(boot_la64_bpi_mem PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${REACTOS_HOST_SOURCE_ROOT}/submodules/host-tests/hostwdk/include)
+add_test(NAME boot.la64_bpi_mem COMMAND boot_la64_bpi_mem)
+
 set(KE_ACPI_SOURCE ${REACTOS_HOST_SOURCE_ROOT}/drivers/bus/acpi)
 host_extract(${CMAKE_CURRENT_BINARY_DIR}/acpi_pdo_power_state_states.h SOURCE ${KE_ACPI_SOURCE}/acpica/include/actypes.h
     BLOCKS "#define ACPI_STATE_UNKNOWN" "#define ACPI_STATE_C0")

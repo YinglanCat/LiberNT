@@ -89,6 +89,21 @@ OslArchReserveFirmwareMemory(
     UNREFERENCED_PARAMETER(LoaderBlock);
 }
 
+ULONG
+OslArchExtraMemoryMapDescriptors(VOID)
+{
+    return LoongArch64ExtraMemoryMapDescriptors();
+}
+
+VOID
+OslArchAugmentMemoryMap(
+    _Inout_updates_(Capacity) FW_MEMORY_DESCRIPTOR* LoaderMap,
+    _Inout_ PULONG Count,
+    _In_ ULONG Capacity)
+{
+    LoongArch64AppendBpiSysram(LoaderMap, Count, Capacity);
+}
+
 VOID
 OslArchSwitchStack(VOID)
 {
