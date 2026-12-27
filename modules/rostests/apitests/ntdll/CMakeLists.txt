@@ -31,6 +31,7 @@ list(APPEND SOURCE_CRT_TESTS
     ../crt/_wcsnicmp.c
     ../crt/_wcsupr.c
     ../crt/_memicmp.c
+    ../crt/memcpy.c
     ../crt/mbstowcs.c
     ../crt/setjmp.c
     ../crt/sprintf.c

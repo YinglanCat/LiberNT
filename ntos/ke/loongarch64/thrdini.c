@@ -305,7 +305,7 @@ KiIdleLoop(VOID)
     for (;;)
     {
         KeDisableInterrupts();
-        if (ReadNoFence(&Prcb->RequestSummary))
+        if (KiLa64HasPendingIpiWork(Prcb))
         {
             KIRQL OldIrql = KfRaiseIrql(IPI_LEVEL);
 

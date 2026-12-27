@@ -10,6 +10,27 @@ add_custom_command(OUTPUT ${XSTATE_TEST_SOURCE}
 add_executable(ke_xstate_layout ${XSTATE_TEST_SOURCE})
 add_test(NAME ke.xstate_layout COMMAND ke_xstate_layout)
 
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/la64_machine_report_ke.h
+    SOURCE ${REACTOS_HOST_SOURCE_ROOT}/ntos/include/internal/loongarch64/ke.h
+    BLOCKS "#define KI_EMULATED_USER_MACHINE " "#define KI_EMULATED_USER_SYSTEM_DLL ")
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/la64_machine_report_sysinfo.h
+    SOURCE ${REACTOS_HOST_SOURCE_ROOT}/ntos/ex/exsysinfo.c
+    FUNCTIONS ExpQuerySupportedProcessorArchitectures)
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/la64_machine_report_ps.h
+    SOURCE ${REACTOS_HOST_SOURCE_ROOT}/ntos/ps/psprocess.c
+    BLOCKS "        SECTION_IMAGE_INFORMATION ImageInformation;" "                               KI_EMULATED_USER_MACHINE : IMAGE_FILE_MACHINE_NATIVE;")
+add_executable(ke_la64_machine_report t_la64_machine_report.c
+    ${CMAKE_CURRENT_BINARY_DIR}/la64_machine_report_ke.h
+    ${CMAKE_CURRENT_BINARY_DIR}/la64_machine_report_sysinfo.h
+    ${CMAKE_CURRENT_BINARY_DIR}/la64_machine_report_ps.h)
+target_compile_options(ke_la64_machine_report PRIVATE -std=gnu11 -g -Wall -Wextra -Wno-unused-function
+    -fsanitize=address,undefined -fno-sanitize-recover=all)
+target_link_options(ke_la64_machine_report PRIVATE -fsanitize=address,undefined)
+target_include_directories(ke_la64_machine_report PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${REACTOS_HOST_SOURCE_ROOT}/submodules/host-tests/hostwdk/include)
+add_test(NAME ke.la64_machine_report COMMAND ke_la64_machine_report)
+
 host_c_test(NAME ke.dpc_barrier SOURCE t_dpc_barrier.c COMPONENT ntoskrnl LIBS pthread TIMEOUT 30)
 host_c_test(NAME ke.dpc_retire_window SOURCE t_dpc_retire_window.c COMPONENT ntoskrnl)
 host_c_test(NAME ke.nx_policy SOURCE t_nx_policy.c COMPONENT ntoskrnl)
@@ -27,6 +48,20 @@ add_executable(hal_acpi_ecam_offset t_acpi_ecam_offset.c ${CMAKE_CURRENT_BINARY_
 target_compile_options(hal_acpi_ecam_offset PRIVATE -std=gnu11 -O1 -Wall -Wextra -Wno-unused-function)
 target_include_directories(hal_acpi_ecam_offset PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 add_test(NAME hal.acpi_ecam_offset COMMAND hal_acpi_ecam_offset)
+
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/la64_pci_window_extracted.h SOURCE ${REACTOS_HOST_SOURCE_ROOT}/hal/halloongarch64/pci.c
+    BLOCKS "typedef struct _HALP_LA64_PCI_HOST" "static HALP_LA64_PCI_HOST HalpLa64PciHost;"
+    FUNCTIONS HalpLa64PciBusMatches HalTranslateBusAddress HalpLa64ClampToWindow
+              HalpLa64DecodeMemoryRequirement? HalpLa64WindowFitsRequest? HalpLa64SelectMemoryWindow?
+              HalAdjustResourceList)
+add_executable(hal_la64_pci_window t_la64_pci_window.c ${CMAKE_CURRENT_BINARY_DIR}/la64_pci_window_extracted.h)
+target_compile_options(hal_la64_pci_window PRIVATE -std=gnu11 -g -O1 -Wall -Wextra -Wno-unused-function -Wno-unused-variable -fsanitize=address,undefined -fno-sanitize-recover=all)
+target_link_options(hal_la64_pci_window PRIVATE -fsanitize=address,undefined)
+target_include_directories(hal_la64_pci_window PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${REACTOS_HOST_SOURCE_ROOT}/submodules/host-tests/hostwdk/include)
+add_test(NAME hal.la64_pci_window COMMAND hal_la64_pci_window)
+
 host_c_test(NAME kd.break_in_keyboard SOURCE t_kd_break_in.c COMPONENT ntoskrnl)
 host_c_test(NAME kd.break_in_network SOURCE t_kd_net_break_in.c COMPONENT ntoskrnl)
 host_c_test(NAME ps.working_set_watch_query SOURCE t_working_set_watch_query.c COMPONENT ntoskrnl)
@@ -34,6 +69,25 @@ host_c_test(NAME kd.terminal_size_answer SOURCE t_kd_terminal_size_answer.c COMP
 host_c_test(NAME ke.fstub_partition_style SOURCE t_fstub_partition_style.c COMPONENT ntoskrnl)
 host_c_test(NAME ps.tls_cell SOURCE t_ps_tls_cell.c COMPONENT ntoskrnl)
 host_c_test(NAME ke.amd64_hal_ipi_abi SOURCE t_amd64_hal_ipi_abi.c COMPONENT lib_hal_smp)
+
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/la64_ipi_extracted.h
+    SOURCE ${REACTOS_HOST_SOURCE_ROOT}/ntos/ke/loongarch64/ipi.c
+    BLOCKS "static struct" "} KiLa64GenericCall;"
+    FUNCTIONS KiLa64HasPendingIpiWork? KiIpiSend KiLa64ExecuteGenericCall KiIpiServiceRoutine KiIpiProcessRequests KiLa64IpiCall)
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/la64_ipi_idle_poll.h
+    SOURCE ${REACTOS_HOST_SOURCE_ROOT}/ntos/ke/loongarch64/thrdini.c
+    BLOCKS "        KeDisableInterrupts();" "            KfLowerIrql(OldIrql);")
+add_executable(ke_la64_ipi t_la64_ipi.c
+    ${CMAKE_CURRENT_BINARY_DIR}/la64_ipi_extracted.h
+    ${CMAKE_CURRENT_BINARY_DIR}/la64_ipi_idle_poll.h)
+target_compile_options(ke_la64_ipi PRIVATE -std=gnu11 -g -Wall -Wextra -Wno-unused-function
+    -fsanitize=address,undefined -fno-sanitize-recover=all)
+target_link_options(ke_la64_ipi PRIVATE -fsanitize=address,undefined)
+target_include_directories(ke_la64_ipi PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${REACTOS_HOST_SOURCE_ROOT}/submodules/host-tests/hostwdk/include)
+add_test(NAME ke.la64_ipi COMMAND ke_la64_ipi)
+
 host_c_test(NAME ke.kd_bus_data SOURCE t_kd_bus_data.c COMPONENT ntoskrnl)
 host_c_test(NAME ke.kd_usb_keyboard_drop SOURCE t_kd_usb_keyboard_drop.c COMPONENT ntoskrnl)
 host_c_test(NAME ke.kd_boot_log_crash_drop SOURCE t_kd_boot_log_crash_drop.c COMPONENT ntoskrnl)
@@ -96,6 +150,21 @@ target_compile_options(ke_arm64_counter_read PRIVATE -std=gnu11 -O1 -Wall -Wextr
 target_include_directories(ke_arm64_counter_read PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 add_test(NAME ke.arm64_counter_read COMMAND ke_arm64_counter_read)
 
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/la64_clock_extracted.h
+    SOURCE ${REACTOS_HOST_SOURCE_ROOT}/hal/halloongarch64/clock.c
+    BLOCKS "typedef struct _HALP_LA64_CLOCK" "ULONG HalpLa64ProfileInterval"
+    FUNCTIONS HalpLa64ClampCountdown? HalpLa64WaitTimerSync? HalpLa64IncrementToTicks
+              HalpLa64ClearTimerInterrupt HalpLa64ProgramTimer HalpLa64StartClock
+              HalpLa64SuspendClockTick HalpLa64ConsumeIdleTicks HalpLa64ResumeClockTick)
+add_executable(hal_la64_clock t_la64_clock.c ${CMAKE_CURRENT_BINARY_DIR}/la64_clock_extracted.h)
+target_compile_options(hal_la64_clock PRIVATE -std=gnu11 -g -Wall -Wextra -Wno-unused-function
+    -fsanitize=address,undefined -fno-sanitize-recover=all)
+target_link_options(hal_la64_clock PRIVATE -fsanitize=address,undefined)
+target_include_directories(hal_la64_clock PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${REACTOS_HOST_SOURCE_ROOT}/submodules/host-tests/hostwdk/include)
+add_test(NAME hal.la64_clock COMMAND hal_la64_clock)
+
 host_extract(${CMAKE_CURRENT_BINARY_DIR}/arm_boot_mark_enum.h SOURCE ${REACTOS_HOST_SOURCE_ROOT}/ntos/include/internal/ke.h
     BLOCKS "typedef enum _KI_BOOT_MARK" "} KI_BOOT_MARK")
 host_extract(${CMAKE_CURRENT_BINARY_DIR}/arm_boot_mark.h SOURCE ${REACTOS_HOST_SOURCE_ROOT}/ntos/ke/arm/kiinit.c
@@ -147,6 +216,36 @@ target_compile_options(ke_arm_secondary_dispatch PRIVATE -std=gnu11 -O1 -Wall -W
     -Wno-unused-parameter)
 target_include_directories(ke_arm_secondary_dispatch PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 add_test(NAME ke.arm_secondary_dispatch COMMAND ke_arm_secondary_dispatch)
+
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/la64_errata_features.h
+    SOURCE ${REACTOS_HOST_SOURCE_ROOT}/ntos/ke/loongarch64/features.c
+    FUNCTIONS KiLa64ComputeCounterFrequency KiLa64ApplyProcessorErrata? KiLa64IdentifyProcessor)
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/la64_errata_mproc.h
+    SOURCE ${REACTOS_HOST_SOURCE_ROOT}/ntos/ke/loongarch64/mproc.c
+    FUNCTIONS KiLa64ApplyApProcessorErrata?)
+add_executable(ke_la64_errata t_la64_errata.c
+    ${CMAKE_CURRENT_BINARY_DIR}/la64_errata_features.h
+    ${CMAKE_CURRENT_BINARY_DIR}/la64_errata_mproc.h)
+target_compile_options(ke_la64_errata PRIVATE -std=gnu11 -g -Wall -Wextra -Wno-unused-function
+    -fsanitize=address,undefined -fno-sanitize-recover=all)
+target_link_options(ke_la64_errata PRIVATE -fsanitize=address,undefined)
+target_include_directories(ke_la64_errata PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${REACTOS_HOST_SOURCE_ROOT}/submodules/host-tests/hostwdk/include
+    ${REACTOS_HOST_SOURCE_ROOT}/ntos/ke/loongarch64)
+add_test(NAME ke.la64_errata COMMAND ke_la64_errata)
+
+add_executable(ke_la664_errata t_la664_errata.c
+    ${CMAKE_CURRENT_BINARY_DIR}/la64_errata_features.h
+    ${CMAKE_CURRENT_BINARY_DIR}/la64_errata_mproc.h)
+target_compile_options(ke_la664_errata PRIVATE -std=gnu11 -g -Wall -Wextra -Wno-unused-function
+    -fsanitize=address,undefined -fno-sanitize-recover=all)
+target_link_options(ke_la664_errata PRIVATE -fsanitize=address,undefined)
+target_include_directories(ke_la664_errata PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${REACTOS_HOST_SOURCE_ROOT}/submodules/host-tests/hostwdk/include
+    ${REACTOS_HOST_SOURCE_ROOT}/ntos/ke/loongarch64)
+add_test(NAME ke.la664_errata COMMAND ke_la664_errata)
 
 find_program(KE_ARM_CLANG NAMES clang)
 find_program(KE_ARM_LD NAMES ld.lld ld.lld-mp-21 ld.lld-mp-19)
@@ -226,6 +325,16 @@ target_compile_options(ke_arc_system_partition_wait PRIVATE -std=gnu11 -g -Wall 
 target_include_directories(ke_arc_system_partition_wait PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 add_test(NAME ke.arc_system_partition_wait COMMAND ke_arc_system_partition_wait)
 
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/la64_bpi_mem_extracted.h SOURCE ${REACTOS_HOST_SOURCE_ROOT}/bootloader/arch/loongarch64/bpi.c
+    FROM "#define UEFI_LA64_MAX_BPI_EXTS")
+add_executable(boot_la64_bpi_mem t_la64_bpi_mem.c ${CMAKE_CURRENT_BINARY_DIR}/la64_bpi_mem_extracted.h)
+target_compile_options(boot_la64_bpi_mem PRIVATE -std=gnu11 -g -O1 -Wall -Wextra -Wno-unused-function -Wno-unused-variable -fsanitize=address,undefined -fno-sanitize-recover=all)
+target_link_options(boot_la64_bpi_mem PRIVATE -fsanitize=address,undefined)
+target_include_directories(boot_la64_bpi_mem PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${REACTOS_HOST_SOURCE_ROOT}/submodules/host-tests/hostwdk/include)
+add_test(NAME boot.la64_bpi_mem COMMAND boot_la64_bpi_mem)
+
 set(KE_ACPI_SOURCE ${REACTOS_HOST_SOURCE_ROOT}/drivers/bus/acpi)
 host_extract(${CMAKE_CURRENT_BINARY_DIR}/acpi_pdo_power_state_states.h SOURCE ${KE_ACPI_SOURCE}/acpica/include/actypes.h
     BLOCKS "#define ACPI_STATE_UNKNOWN" "#define ACPI_STATE_C0")
@@ -296,3 +405,22 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_include_directories(ke_arm_startup_root PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
     add_test(NAME ke.arm_startup_root COMMAND ke_arm_startup_root)
 endif()
+
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/la64_smp_cache_extracted.h SOURCE ${REACTOS_HOST_SOURCE_ROOT}/hal/halloongarch64/cache.c
+    BLOCKS "#define HALP_LA64_CPUCGF16_L1D_PRESENT" "static HALP_LA64_CACHE_INFO HalpLa64Cache;"
+    FUNCTIONS HalpLa64LineFromCpucfg HalpLa64InitializeCacheInfo HalpLa64FlushPhysicalRange? HalpLa64FlushDmaPhysical)
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/la64_smp_intc_extracted.h SOURCE ${REACTOS_HOST_SOURCE_ROOT}/hal/halloongarch64/intc.c
+    FUNCTIONS HalpLa64WriteMailbox? HalpLa64StartCore)
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/la64_smp_start_extracted.h SOURCE ${REACTOS_HOST_SOURCE_ROOT}/hal/halloongarch64/smp.c
+    BLOCKS "typedef struct _HALP_LA64_AP_STATE" "} HALP_LA64_AP_STATE;"
+    FUNCTIONS HalStartNextProcessor)
+add_executable(hal_la64_smp_startup t_la64_smp_startup.c
+    ${CMAKE_CURRENT_BINARY_DIR}/la64_smp_cache_extracted.h
+    ${CMAKE_CURRENT_BINARY_DIR}/la64_smp_intc_extracted.h
+    ${CMAKE_CURRENT_BINARY_DIR}/la64_smp_start_extracted.h)
+target_compile_options(hal_la64_smp_startup PRIVATE -std=gnu11 -g -O1 -Wall -Wextra -Wno-unused-function -Wno-unused-variable -fsanitize=address,undefined -fno-sanitize-recover=all)
+target_link_options(hal_la64_smp_startup PRIVATE -fsanitize=address,undefined)
+target_include_directories(hal_la64_smp_startup PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${REACTOS_HOST_SOURCE_ROOT}/submodules/host-tests/hostwdk/include)
+add_test(NAME hal.la64_smp_startup COMMAND hal_la64_smp_startup)

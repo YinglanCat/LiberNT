@@ -39,6 +39,13 @@ elseif(ARCH STREQUAL "riscv64")
         string/riscv64/rvmemcmp.c
     )
     set_source_files_properties(string/riscv64/rvmemcmp.c PROPERTIES COMPILE_OPTIONS "-fno-builtin")
+elseif(ARCH STREQUAL "loongarch64")
+    list(APPEND LIBCNTPR_MEM_SOURCE
+        mem/memchr.c
+    )
+    list(APPEND LIBCNTPR_MEM_ASM_SOURCE
+        mem/loongarch64/mem_asm.S
+    )
 else()
     list(APPEND LIBCNTPR_MEM_SOURCE
         mem/memchr.c

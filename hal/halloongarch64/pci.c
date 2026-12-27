@@ -245,10 +245,12 @@ HalTranslateBusAddress(
     _Out_ PPHYSICAL_ADDRESS TranslatedAddress)
 {
     HALP_LA64_PCI_HOST *Host = &HalpLa64PciHost;
-    ULONG64 Address;
+    ULONG64 Address, HighAlias, BusAddr;
 
-    if (!AddressSpace || !TranslatedAddress || *AddressSpace > 1 ||
-        BusAddress.QuadPart < 0)
+    if (!AddressSpace || !TranslatedAddress)
+        return FALSE;
+    TranslatedAddress->QuadPart = 0;
+    if (*AddressSpace > 1 || BusAddress.QuadPart < 0)
         return FALSE;
 
     Address = (ULONG64)BusAddress.QuadPart;
@@ -272,13 +274,20 @@ HalTranslateBusAddress(
         *AddressSpace = 0;
         return TRUE;
     }
-    if ((Address < Host->MemoryBase || Address - Host->MemoryBase >= Host->MemorySize) &&
-        (Address < HalpLa64Platform.PciHighMemoryBase ||
-         Address - HalpLa64Platform.PciHighMemoryBase >= HalpLa64Platform.PciHighMemoryLength))
+
+    HighAlias = Host->Cfg1 ? (Host->EcamBase & ~((1ULL << 40) - 1)) : 0;
+    BusAddr = (HighAlias && (Address & ~((1ULL << 40) - 1)) == HighAlias) ?
+              (Address & ((1ULL << 40) - 1)) : Address;
+
+    if ((Host->MemorySize == 0 ||
+         BusAddr < Host->MemoryBase ||
+         BusAddr - Host->MemoryBase >= Host->MemorySize) &&
+        (HalpLa64Platform.PciHighMemoryLength == 0 ||
+         BusAddr < HalpLa64Platform.PciHighMemoryBase ||
+         BusAddr - HalpLa64Platform.PciHighMemoryBase >= HalpLa64Platform.PciHighMemoryLength))
         return FALSE;
-    if (Host->Cfg1)
-        Address |= Host->EcamBase & ~((1ULL << 40) - 1);
-    TranslatedAddress->QuadPart = (LONGLONG)Address;
+
+    TranslatedAddress->QuadPart = (LONGLONG)(BusAddr | HighAlias);
     return TRUE;
 }
 
@@ -293,7 +302,7 @@ HalpLa64ClampToWindow(
     _In_ ULONG64 Base,
     _In_ ULONG64 Size)
 {
-    ULONG64 Minimum, Maximum;
+    ULONG64 Minimum, Maximum, Limit;
 
     if (Descriptor->Type != CmResourceTypeMemory &&
         Descriptor->Type != CmResourceTypeMemoryLarge &&
@@ -303,7 +312,14 @@ HalpLa64ClampToWindow(
         return;
     if (Descriptor->Type != CmResourceTypePort && AddressSpace != 0)
         return;
+    if (Size == 0)
+    {
+        Descriptor->u.Memory.MinimumAddress.QuadPart = 0;
+        Descriptor->u.Memory.MaximumAddress.QuadPart = 0;
+        return;
+    }
 
+    Limit = (Base > MAXULONGLONG - (Size - 1)) ? MAXULONGLONG : (Base + (Size - 1));
     Minimum = (ULONG64)Descriptor->u.Memory.MinimumAddress.QuadPart;
     Maximum = (ULONG64)Descriptor->u.Memory.MaximumAddress.QuadPart;
     if (Minimum < Base)
@@ -311,9 +327,9 @@ HalpLa64ClampToWindow(
         Minimum = Base;
         Descriptor->u.Memory.MinimumAddress.QuadPart = (LONGLONG)Minimum;
     }
-    if (Maximum > Base + Size - 1)
+    if (Maximum > Limit)
     {
-        Maximum = Base + Size - 1;
+        Maximum = Limit;
         Descriptor->u.Memory.MaximumAddress.QuadPart = (LONGLONG)Maximum;
     }
     if (Minimum > Maximum)
@@ -321,6 +337,118 @@ HalpLa64ClampToWindow(
         /* The request cannot be satisfied inside the bridge's window. */
         Descriptor->u.Memory.MinimumAddress.QuadPart = 0;
         Descriptor->u.Memory.MaximumAddress.QuadPart = 0;
+    }
+}
+
+static
+VOID
+HalpLa64DecodeMemoryRequirement(
+    _In_ const IO_RESOURCE_DESCRIPTOR *Descriptor,
+    _Out_ PULONG64 OutLength,
+    _Out_ PULONG64 OutAlignment)
+{
+    ULONG64 Length = Descriptor->u.Memory.Length;
+    ULONG64 Alignment = Descriptor->u.Memory.Alignment;
+
+    if (Descriptor->Type == CmResourceTypeMemoryLarge)
+    {
+        if (Descriptor->Flags & CM_RESOURCE_MEMORY_LARGE_40)
+        {
+            Length = (ULONG64)Descriptor->u.Memory40.Length40 << 8;
+            Alignment = (ULONG64)Descriptor->u.Memory40.Alignment40 << 8;
+        }
+        else if (Descriptor->Flags & CM_RESOURCE_MEMORY_LARGE_48)
+        {
+            Length = (ULONG64)Descriptor->u.Memory48.Length48 << 16;
+            Alignment = (ULONG64)Descriptor->u.Memory48.Alignment48 << 16;
+        }
+        else if (Descriptor->Flags & CM_RESOURCE_MEMORY_LARGE_64)
+        {
+            Length = (ULONG64)Descriptor->u.Memory64.Length64 << 32;
+            Alignment = (ULONG64)Descriptor->u.Memory64.Alignment64 << 32;
+        }
+    }
+
+    *OutLength = Length;
+    *OutAlignment = Alignment ? Alignment : 1ULL;
+}
+
+static
+BOOLEAN
+HalpLa64WindowFitsRequest(
+    _In_ ULONG64 WindowBase,
+    _In_ ULONG64 WindowSize,
+    _In_ ULONG64 ReqMin,
+    _In_ ULONG64 ReqMax,
+    _In_ ULONG64 Length,
+    _In_ ULONG64 Alignment)
+{
+    ULONG64 WindowLimit, Lo, Hi, Align, Rem;
+
+    if (WindowSize == 0 || ReqMin > ReqMax)
+        return FALSE;
+
+    WindowLimit = (WindowBase > MAXULONGLONG - (WindowSize - 1)) ?
+                  MAXULONGLONG : (WindowBase + (WindowSize - 1));
+    Lo = (ReqMin > WindowBase) ? ReqMin : WindowBase;
+    Hi = (ReqMax < WindowLimit) ? ReqMax : WindowLimit;
+    if (Lo > Hi)
+        return FALSE;
+
+    Align = Alignment ? Alignment : 1ULL;
+    Rem = Lo % Align;
+    if (Rem != 0)
+    {
+        ULONG64 Add = Align - Rem;
+        if (Lo > MAXULONGLONG - Add)
+            return FALSE;
+        Lo += Add;
+    }
+
+    if (Lo > Hi)
+        return FALSE;
+    if (Length == 0)
+        return TRUE;
+
+    return (Hi - Lo) >= (Length - 1);
+}
+
+static
+VOID
+HalpLa64SelectMemoryWindow(
+    _In_ const HALP_LA64_PCI_HOST *Host,
+    _In_ const IO_RESOURCE_DESCRIPTOR *Descriptor,
+    _Out_ PULONG64 Base,
+    _Out_ PULONG64 Size)
+{
+    ULONG64 Minimum = (ULONG64)Descriptor->u.Memory.MinimumAddress.QuadPart;
+    ULONG64 Maximum = (ULONG64)Descriptor->u.Memory.MaximumAddress.QuadPart;
+    ULONG64 Length, Alignment;
+    BOOLEAN LowFits, HighFits;
+
+    *Base = 0;
+    *Size = 0;
+
+    HalpLa64DecodeMemoryRequirement(Descriptor, &Length, &Alignment);
+    LowFits = HalpLa64WindowFitsRequest(Host->MemoryBase, Host->MemorySize,
+                                        Minimum, Maximum, Length, Alignment);
+    HighFits = (HalpLa64Platform.PciHighMemoryLength != 0) &&
+               HalpLa64WindowFitsRequest(HalpLa64Platform.PciHighMemoryBase,
+                                         HalpLa64Platform.PciHighMemoryLength,
+                                         Minimum, Maximum, Length, Alignment);
+
+    if (!LowFits && !HighFits)
+        return;
+
+    if (!LowFits || (HighFits && Descriptor->Type == CmResourceTypeMemoryLarge))
+    {
+        *Base = HalpLa64Platform.PciHighMemoryBase;
+        *Size = HalpLa64Platform.PciHighMemoryLength;
+    }
+    else
+    {
+        *Base = Host->MemoryBase;
+        *Size = Host->MemorySize;
     }
 }
 
@@ -360,12 +488,10 @@ HalAdjustResourceList(
                 HalpLa64ClampToWindow(Descriptor, 1, Host->IoBase, Host->IoSize);
             else if (Descriptor->Type == CmResourceTypeMemory || Descriptor->Type == CmResourceTypeMemoryLarge)
             {
-                if (HalpLa64Platform.PciHighMemoryLength &&
-                    (ULONG64)Descriptor->u.Memory.MinimumAddress.QuadPart >= Host->MemoryBase + Host->MemorySize)
-                    HalpLa64ClampToWindow(Descriptor, 0, HalpLa64Platform.PciHighMemoryBase,
-                                          HalpLa64Platform.PciHighMemoryLength);
-                else
-                    HalpLa64ClampToWindow(Descriptor, 0, Host->MemoryBase, Host->MemorySize);
+                ULONG64 WindowBase, WindowSize;
+
+                HalpLa64SelectMemoryWindow(Host, Descriptor, &WindowBase, &WindowSize);
+                HalpLa64ClampToWindow(Descriptor, 0, WindowBase, WindowSize);
             }
         }
         Alternative = (PIO_RESOURCE_LIST)&Alternative->Descriptors[Alternative->Count];

@@ -299,6 +299,8 @@ BOOLEAN NTAPI HalpLa64IpiAcknowledge(VOID);
 KAFFINITY NTAPI HalpLa64QueryCoreSet(_In_ ULONG ProcessorNumber);
 ULONG NTAPI HalpLa64QueryProcessorId(_In_ ULONG ProcessorNumber);
 
+#include "errata.h"
+
 /* ---------------------------------------------------------------------------
  * Per-processor identity, filled once from CPUCFG and the loader block
  * ------------------------------------------------------------------------ */
@@ -313,10 +315,13 @@ typedef struct _KI_LA64_PROCESSOR
     ULONG CpuCfg4;              /* crystal clock in Hz, 3A5000 manual 6.1.2 */
     ULONG CpuCfg5;              /* [31:16] CC_DIV, [15:0] CC_MUL */
     ULONG64 CounterFrequency;   /* CPUCFG4 * CC_MUL / CC_DIV, or 0 */
+    KI_LA64_IMPCTL1_RESULT ImpCtl1;
     ULONG64 Dmw[4];
 } KI_LA64_PROCESSOR, *PKI_LA64_PROCESSOR;
 
 extern KI_LA64_PROCESSOR KiLa64Processor;
+extern KI_LA64_IMPCTL1_RESULT KiLa64CpuImpCtl1[MAXIMUM_PROCESSORS];
+extern volatile KAFFINITY KiLa64ErrataFailedMask;
 
 /* CPUCFG1 fields, 3A5000 manual Table 54 (word 1). */
 #define LA64_CPUCFG1_ARCH_MASK      0x00000003u
@@ -401,6 +406,7 @@ PKINTERRUPT NTAPI KiLa64QueryInterrupt(_In_ ULONG Source);
 ULONG NTAPI KiLa64QueryInterruptLimit(VOID);
 
 /* ipi.c */
+BOOLEAN NTAPI KiLa64HasPendingIpiWork(_In_ PKPRCB Prcb);
 ULONG_PTR NTAPI KiLa64IpiCall(PKIPI_BROADCAST_WORKER Function, ULONG_PTR Argument,
                               KAFFINITY Targets, BOOLEAN Rendezvous);
 VOID NTAPI KiLa64WaitForInterrupt(VOID);
@@ -429,6 +435,9 @@ DECLSPEC_NORETURN VOID NTAPI KiLa64CallbackReturn(_In_ PKCALLOUT_FRAME CalloutFr
 
 /* features.c */
 VOID NTAPI KiLa64IdentifyProcessor(_In_ PLOADER_PARAMETER_BLOCK LoaderBlock);
+BOOLEAN NTAPI KiLa64ApplyProcessorErrata(
+    _In_ ULONG ProcessorNumber,
+    _Out_opt_ PKI_LA64_IMPCTL1_RESULT ResultOut);
 VOID NTAPI KiLa64ReportProcessorFeatures(VOID);
 ULONG NTAPI KiLa64QueryLargestCacheLine(VOID);
 ULONG NTAPI KiLa64QueryCacheBlockSize(VOID);

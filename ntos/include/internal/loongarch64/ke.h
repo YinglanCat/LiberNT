@@ -36,10 +36,8 @@
 
 #pragma once
 
-/* No 32-bit guest ABI is implemented on this port (see the WOW64 limits in
- * internal/loongarch64/mm.h), so the emulated user machine follows the other
- * non-x86 ports and there is no secondary system DLL to report. */
-#define KI_EMULATED_USER_MACHINE IMAGE_FILE_MACHINE_AMD64
+/* No AMD64 emulator is present on this port. */
+#define KI_EMULATED_USER_MACHINE 0
 #define KI_EMULATED_USER_SYSTEM_DLL NULL
 #define KiArchSystemDllSListMarkersPresent(End, Fault, Resume) \
     ((VOID)(End), (VOID)(Fault), (VOID)(Resume), TRUE)

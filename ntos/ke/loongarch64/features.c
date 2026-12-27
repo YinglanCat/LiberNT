@@ -19,6 +19,63 @@
 #include <debug.h>
 
 KI_LA64_PROCESSOR KiLa64Processor;
+KI_LA64_IMPCTL1_RESULT KiLa64CpuImpCtl1[MAXIMUM_PROCESSORS];
+volatile KAFFINITY KiLa64ErrataFailedMask;
+
+static
+ULONG64
+KiLa64ReadImpCtl1(
+    _In_opt_ PVOID Context)
+{
+    ULONG64 Value;
+
+    UNREFERENCED_PARAMETER(Context);
+    __asm__ __volatile__("csrrd %0, 0x80" : "=r"(Value) :: "memory");
+    return Value;
+}
+
+static
+VOID
+KiLa64WriteImpCtl1(
+    _In_opt_ PVOID Context,
+    _In_ ULONG64 Value)
+{
+    UNREFERENCED_PARAMETER(Context);
+    __asm__ __volatile__("csrwr %0, 0x80\n\tdbar 0\n\tibar 0"
+                         : "+r"(Value)
+                         :
+                         : "memory");
+}
+
+BOOLEAN
+NTAPI
+KiLa64ApplyProcessorErrata(
+    _In_ ULONG ProcessorNumber,
+    _Out_opt_ PKI_LA64_IMPCTL1_RESULT ResultOut)
+{
+    KI_LA64_IMPCTL1_RESULT LocalResult;
+    ULONG Prid;
+    BOOLEAN Applied;
+
+    Prid = KiLa64ReadCpucfg(0);
+    Applied = KiLa64ApplyImpctl1StfillWorkaround(Prid,
+                                                 KiLa64ReadImpCtl1,
+                                                 KiLa64WriteImpCtl1,
+                                                 NULL,
+                                                 &LocalResult);
+
+    if (ProcessorNumber < MAXIMUM_PROCESSORS)
+        KiLa64CpuImpCtl1[ProcessorNumber] = LocalResult;
+
+    /* Non-fatal readback failure policy: record the failing CPU bit for diagnostics. */
+    if (LocalResult.Matched && !LocalResult.Verified && ProcessorNumber < MAXIMUM_PROCESSORS)
+        InterlockedOr64((PLONG64)&KiLa64ErrataFailedMask, (LONG64)AFFINITY_MASK(ProcessorNumber));
+
+    if (ResultOut != NULL)
+        *ResultOut = LocalResult;
+
+    return Applied;
+}
 
 static
 ULONG64
@@ -68,6 +125,8 @@ KiLa64IdentifyProcessor(
     ULONG64 CpuId;
 
     RtlZeroMemory(Processor, sizeof(*Processor));
+    RtlZeroMemory(KiLa64CpuImpCtl1, sizeof(KiLa64CpuImpCtl1));
+    KiLa64ErrataFailedMask = 0;
 
     __asm__ __volatile__("csrrd %0, 0x20" : "=r"(CpuId));
     Processor->CpuId = (ULONG)CpuId;
@@ -79,6 +138,7 @@ KiLa64IdentifyProcessor(
     CpuCfg5 = KiLa64ReadCpucfg(5);
 
     Processor->ProcessorId = KiLa64ReadCpucfg(0);
+    (VOID)KiLa64ApplyProcessorErrata(0, &Processor->ImpCtl1);
     Processor->CpuCfg1 = CpuCfg1;
     Processor->CpuCfg2 = CpuCfg2;
     Processor->CpuCfg3 = CpuCfg3;
@@ -109,8 +169,20 @@ KiLa64ReportProcessorFeatures(VOID)
 {
     PKI_LA64_PROCESSOR Processor = &KiLa64Processor;
 
-    DPRINT1("[la64] CPU 0x%08lx: cpucfg1 0x%08lx cpucfg2 0x%08lx cpucfg3 0x%08lx\n",
-            Processor->CpuId, Processor->CpuCfg1, Processor->CpuCfg2, Processor->CpuCfg3);
+    if (Processor->ImpCtl1.Matched)
+    {
+        DPRINT1("[la64] CPU 0x%08lx (prid 0x%08lx): cpucfg1 0x%08lx cpucfg2 0x%08lx cpucfg3 0x%08lx impctl1 0x%08I64x->0x%08I64x (%s)\n",
+                Processor->CpuId, Processor->ProcessorId,
+                Processor->CpuCfg1, Processor->CpuCfg2, Processor->CpuCfg3,
+                Processor->ImpCtl1.Before, Processor->ImpCtl1.After,
+                Processor->ImpCtl1.Verified ? "stfill clear" : "STFILL STILL SET");
+    }
+    else
+    {
+        DPRINT1("[la64] CPU 0x%08lx (prid 0x%08lx): cpucfg1 0x%08lx cpucfg2 0x%08lx cpucfg3 0x%08lx\n",
+                Processor->CpuId, Processor->ProcessorId,
+                Processor->CpuCfg1, Processor->CpuCfg2, Processor->CpuCfg3);
+    }
     DPRINT1("[la64] crystal %lu Hz, counter %I64u Hz, FP %s LSX %s LASX %s\n",
             Processor->CpuCfg4,
             Processor->CounterFrequency,

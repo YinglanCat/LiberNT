@@ -98,3 +98,12 @@ VOID
 LoongArch64JumpToKernel(
     _In_ PVOID EntryPoint,
     _In_ PLOADER_PARAMETER_BLOCK LoaderBlock);
+
+ULONG
+LoongArch64ExtraMemoryMapDescriptors(VOID);
+
+VOID
+LoongArch64AppendBpiSysram(
+    _Inout_updates_(Capacity) FW_MEMORY_DESCRIPTOR* LoaderMap,
+    _Inout_ PULONG Count,
+    _In_ ULONG Capacity);

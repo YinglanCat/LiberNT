@@ -152,7 +152,8 @@
 #define HALP_LA64_IPI_CLEAR             0x100CUL
 #define HALP_LA64_IPI_SEND              0x1040UL  /* target<<16 | vector */
 #define HALP_LA64_MBOX_SEND             0x1048UL
-#define HALP_LA64_MBOX_HIGH             (1UL << 2)
+#define HALP_LA64_MBOX_SLOT_SHIFT       2
+#define HALP_LA64_MBOX_HIGH             (1UL << HALP_LA64_MBOX_SLOT_SHIFT)
 #define HALP_LA64_SEND_BLOCKING         (1UL << 31)
 #define HALP_LA64_IPI_TARGET_SHIFT      16
 #define HALP_LA64_IPI_TARGET_MASK       0x000003FFUL
@@ -383,6 +384,7 @@ BOOLEAN HalpLa64GetUartResource(_In_ ULONG Index,
                                 _Out_ PCM_PARTIAL_RESOURCE_DESCRIPTOR Interrupt);
 
 VOID HalpLa64InitializeCache(VOID);
+VOID HalpLa64FlushPhysicalRange(_In_ ULONG64 Physical, _In_ SIZE_T Length);
 VOID HalpLa64FlushDmaPhysical(_In_ ULONG64 Physical, _In_ SIZE_T Length);
 ULONG HalpLa64CacheLineSize(VOID);
 

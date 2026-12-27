@@ -187,6 +187,15 @@ VOID
 OslArchReserveFirmwareMemory(
     _In_opt_ PLOADER_PARAMETER_BLOCK LoaderBlock);
 
+ULONG
+OslArchExtraMemoryMapDescriptors(VOID);
+
+VOID
+OslArchAugmentMemoryMap(
+    _Inout_updates_(Capacity) FW_MEMORY_DESCRIPTOR* LoaderMap,
+    _Inout_ PULONG Count,
+    _In_ ULONG Capacity);
+
 VOID
 OslArchInitialize(VOID);
 

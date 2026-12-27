@@ -126,17 +126,26 @@ UefiMemGetMemoryMap(
 
     for (Retry = 0; Retry < UEFI_MAP_RETRIES; Retry++)
     {
+        UINTN Needed;
+        ULONG Extra = OslArchExtraMemoryMapDescriptors();
+
         if (!UefiReadMemoryMap(TRUE, &MapKey, &MapSize, &DescriptorSize))
             return NULL;
 
         Count = MapSize / DescriptorSize;
-        if (Count <= UefiLoaderMapCapacity)
+        if (Extra > MAXULONG - UEFI_MAP_SLACK_DESCRIPTORS ||
+            Count > (UINTN)(MAXULONG - UEFI_MAP_SLACK_DESCRIPTORS - Extra))
+        {
+            return NULL;
+        }
+        Needed = Count + Extra;
+        if (Needed <= UefiLoaderMapCapacity)
             break;
 
         if (UefiLoaderMap)
             BootServices->FreePool(UefiLoaderMap);
 
-        UefiLoaderMapCapacity = Count + UEFI_MAP_SLACK_DESCRIPTORS;
+        UefiLoaderMapCapacity = Needed + UEFI_MAP_SLACK_DESCRIPTORS;
         if (EFI_ERROR(BootServices->AllocatePool(EfiLoaderData,
                                                  UefiLoaderMapCapacity * sizeof(*UefiLoaderMap),
                                                  (VOID**)&UefiLoaderMap)))
@@ -157,6 +166,14 @@ UefiMemGetMemoryMap(
         UefiLoaderMap[i].BasePage = (PFN_NUMBER)(Entry->PhysicalStart >> EFI_PAGE_SHIFT);
         UefiLoaderMap[i].PageCount = (PFN_NUMBER)Entry->NumberOfPages;
         Entry = (EFI_MEMORY_DESCRIPTOR*)((PUCHAR)Entry + DescriptorSize);
+    }
+
+    {
+        ULONG MapCount = (ULONG)Count;
+        ULONG MapCap = (UefiLoaderMapCapacity > MAXULONG) ? MAXULONG : (ULONG)UefiLoaderMapCapacity;
+
+        OslArchAugmentMemoryMap(UefiLoaderMap, &MapCount, MapCap);
+        Count = MapCount;
     }
 
     *MaxMemoryMapSize = (ULONG)Count;
